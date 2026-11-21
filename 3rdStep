@@ -1,0 +1,864 @@
+# CEP-003: Runtime Context, Kernel and Backend Contract
+
+**Status:** Draft  
+**Version:** 0.1  
+**Author:** PerfectIO Contributors  
+**Target:** PerfectIO Core  
+**Category:** Architecture / Runtime
+
+---
+
+## Abstract
+
+This proposal defines the runtime architecture of PerfectIO, including runtime identity, execution context, kernel responsibilities, backend abstraction and runtime lifecycle.
+
+PerfectIO will separate its concurrency semantics from the mechanisms used to execute asynchronous tasks.
+
+The public API and concurrency core MUST NOT be permanently coupled to asyncio or any other execution engine.
+
+The initial implementation will use asyncio as its execution backend. However, the architecture MUST preserve a path toward an independent PerfectIO kernel and scheduler.
+
+This proposal draws architectural inspiration from:
+
+- **Curio:** a small kernel, explicit scheduling boundaries and separation between coroutine operations and kernel machinery.
+- **Tokio:** task state management, wakeup mechanisms, cooperative scheduling, timer integration and separation of scheduling from I/O readiness.
+- **AnyIO:** backend abstraction and a familiar cross-backend public API.
+- **sniffio:** lightweight runtime identification.
+- **asyncio:** Python coroutine interoperability, context propagation and established I/O facilities.
+- **uvloop:** event-loop optimization and efficient integration with established asyncio APIs.
+
+PerfectIO will not directly reproduce the internal implementation of these projects. It will define its own runtime contracts.
+
+## 1. Motivation
+
+A general-purpose concurrency library should not permanently depend on one scheduler or event-loop implementation.
+
+PerfectIO needs an architecture that allows:
+
+- A stable public API across execution engines.
+- A consistent task and cancellation model.
+- Runtime identification.
+- Explicit context propagation.
+- Independent task-state management.
+- Scheduler replacement.
+- Future native optimization.
+- I/O and timer integration.
+- Debugging and runtime introspection.
+
+Without a clear separation, the initial asyncio implementation could become the permanent architecture by accident.
+
+This proposal establishes the boundaries needed to prevent that outcome.
+
+## 2. Architectural Principles
+
+PerfectIO MUST follow these principles:
+
+1. **Semantic independence:** Public concurrency behavior is defined by PerfectIO, not by a backend.
+2. **Execution replaceability:** The execution engine can be replaced without changing public task-group semantics.
+3. **Small kernel boundary:** Scheduling and task-state responsibilities are explicit and limited.
+4. **Backend isolation:** The concurrency core MUST NOT directly depend on asyncio-specific task or event-loop objects.
+5. **Explicit runtime context:** Runtime identity and task context are established and restored predictably.
+6. **Cooperative scheduling:** Tasks execute cooperatively through suspension and checkpoint operations.
+7. **Observable execution:** Runtime and task lifecycle events SHOULD be available to debugging and instrumentation.
+8. **Capability awareness:** Backends expose their supported facilities without pretending all execution engines are identical.
+9. **Incremental implementation:** The initial backend may reuse asyncio facilities while preserving the independent-kernel architecture.
+
+## 3. Architectural Overview
+
+PerfectIO is organized into the following conceptual layers.
+
+### 3.1 Public API
+
+The public API provides familiar asynchronous programming abstractions:
+
+- `run()`
+- `create_task_group()`
+- `CancelScope`
+- `fail_after()`
+- `move_on_after()`
+- Synchronization primitives.
+- Memory object streams.
+- Thread integration.
+- Runtime introspection.
+
+The public API MUST NOT expose backend-specific implementation objects as stable contracts.
+
+### 3.2 Structured concurrency core
+
+This layer implements the semantics defined by CEP-001 and CEP-002:
+
+- Task ownership.
+- Task-group lifecycle.
+- Startup handshakes.
+- Cancellation scopes.
+- Deadline ownership.
+- Exception propagation.
+- Task context inheritance.
+
+It owns the concurrency model, not the underlying event-loop execution.
+
+### 3.3 Runtime and kernel
+
+The runtime and kernel coordinate:
+
+- Task creation and registration.
+- Task-state transitions.
+- Ready and waiting task management.
+- Scheduling requests.
+- Wakeups.
+- Timer requests.
+- Runtime lifecycle.
+- Execution-engine interaction.
+
+The kernel is the internal boundary between the concurrency core and the execution engine.
+
+### 3.4 Backend
+
+The backend provides the actual execution and platform facilities.
+
+The initial backend will use asyncio.
+
+Future backends may provide an independent scheduler and execution engine.
+
+### 3.5 I/O and platform facilities
+
+I/O facilities SHOULD be modular and SHOULD integrate through the backend boundary.
+
+Examples include:
+
+- Network sockets.
+- Timers.
+- Threads.
+- Subprocesses.
+- File-descriptor readiness.
+- Future platform-specific facilities.
+
+## 4. Runtime Context and Identity
+
+PerfectIO will provide explicit runtime identity.
+
+Runtime identity allows internal components and compatible libraries to determine which concurrency environment is currently active.
+
+The design is inspired by sniffio but extends the concept to support runtime metadata and lifecycle management.
+
+### 4.1 Proposed API
+
+```python
+import perfectio
+
+runtime = perfectio.current_runtime()
+```
+
+Potential public functions:
+
+```python
+perfectio.get_runtime()
+perfectio.current_runtime()
+perfectio.require_runtime()
+```
+
+The exact public API SHOULD remain small.
+
+### 4.2 Runtime identity
+
+A conceptual runtime identity model:
+
+```python
+from enum import Enum
+
+
+class RuntimeKind(Enum):
+    ASYNCIO = "asyncio"
+    PERFECTIO = "perfectio"
+    TRIO = "trio"
+```
+
+The runtime kind identifies the execution environment.
+
+It MUST remain distinct from:
+
+- Event-loop implementation.
+- Scheduler implementation.
+- Task identity.
+- Backend capabilities.
+- Runtime configuration.
+
+For example, uvloop is an asyncio-compatible event-loop implementation. Its use SHOULD NOT automatically create a separate runtime kind.
+
+Runtime metadata MAY expose implementation details separately.
+
+### 4.3 Runtime context storage
+
+PerfectIO SHOULD use Python's `contextvars` for runtime identity.
+
+Runtime initialization MUST:
+
+1. Establish the current runtime context.
+2. Make the runtime available to compatible internal components.
+3. Ensure child-task context follows the rules in CEP-001.
+4. Restore the previous context during shutdown.
+
+Runtime context MUST NOT leak into unrelated tasks or threads.
+
+### 4.4 Context propagation
+
+PerfectIO MUST distinguish:
+
+- Runtime identity.
+- Task-local context.
+- Application context variables.
+- Backend execution context.
+
+Child tasks SHOULD receive a copy of the parent's context by default.
+
+Thread integration MUST define how context is propagated into worker threads and how results return to the originating runtime.
+
+Processes and subinterpreters MUST establish independent runtime contexts.
+
+### 4.5 Runtime identification versus capability discovery
+
+Runtime identity answers:
+
+**Which runtime is currently executing?**
+
+Capability discovery answers:
+
+**Which facilities does this runtime support?**
+
+These are separate responsibilities.
+
+A library MUST NOT infer all runtime capabilities solely from a runtime name.
+
+## 5. Kernel Responsibilities
+
+The PerfectIO kernel is the internal coordination layer responsible for task scheduling and execution-engine interaction.
+
+Its responsibilities include:
+
+- Registering new tasks.
+- Managing task lifecycle transitions.
+- Coordinating runnable and waiting tasks.
+- Processing wakeup requests.
+- Coordinating timer events.
+- Delivering backend execution requests.
+- Supporting cancellation delivery.
+- Tracking runtime-owned tasks.
+- Maintaining scheduler invariants.
+
+The kernel SHOULD remain small and should not absorb unrelated application-level functionality.
+
+## 6. Kernel Operation Model
+
+Inspired by Curio, PerfectIO SHOULD define an explicit internal vocabulary for operations that require kernel cooperation.
+
+The initial conceptual operations include:
+
+| Operation | Responsibility |
+|---|---|
+| `schedule` | Register and schedule a task. |
+| `checkpoint` | Provide a cooperative scheduling and cancellation boundary. |
+| `wait` | Suspend a task on an event or resource. |
+| `wake` | Make a waiting task runnable. |
+| `cancel` | Request cancellation of a task. |
+| `current_task` | Retrieve the current task record. |
+| `sleep_until` | Suspend until a monotonic deadline. |
+| `wait_readable` | Wait for I/O readability. |
+| `wait_writable` | Wait for I/O writability. |
+| `run_in_thread` | Delegate blocking work to a worker facility. |
+
+These are internal architectural operations, not necessarily public functions.
+
+The implementation MAY use different mechanisms for different backends, provided the public contracts remain consistent.
+
+### 6.1 Kernel boundary
+
+The concurrency core SHOULD communicate with the execution engine through a limited internal interface.
+
+The core MUST NOT directly manipulate:
+
+- `asyncio.Task` state.
+- asyncio event-loop ready queues.
+- asyncio private scheduler internals.
+- uvloop private implementation details.
+
+The asyncio backend MAY use public asyncio facilities to execute tasks and provide event-loop services.
+
+### 6.2 Avoiding premature trap abstractions
+
+Curio's explicit kernel-operation design is useful, but PerfectIO SHOULD NOT mechanically reproduce its trap mechanism.
+
+Python already provides the coroutine and `await` protocols.
+
+The objective is to create an explicit scheduling boundary, not to introduce an unnecessary second coroutine protocol.
+
+A private operation object or protocol MAY be introduced if implementation experiments demonstrate a real benefit.
+
+## 7. Task Control Block
+
+The runtime SHOULD maintain an internal task control block (TCB).
+
+Conceptual model:
+
+```python
+@dataclass(slots=True)
+class TaskControlBlock:
+    id: int
+    name: str | None
+    parent_id: int | None
+    state: TaskState
+    coroutine: object | None
+    context: Context
+    cancel_state: object
+    wait_reason: object | None
+    result: object | None
+    exception: BaseException | None
+```
+
+This is an architectural model, not a final public data structure.
+
+### 7.1 TCB responsibilities
+
+The TCB represents the mutable internal state of a task.
+
+It SHOULD contain or reference:
+
+- Runtime-local identity.
+- Ownership information.
+- Task state.
+- Execution context.
+- Cancellation state.
+- Wait registration.
+- Completion outcome.
+- Backend execution association.
+
+### 7.2 Public task information
+
+The public API SHOULD expose immutable task snapshots rather than mutable TCB objects.
+
+The internal TCB MAY change significantly as the runtime evolves.
+
+This separation allows future Cython or native implementations without changing public introspection contracts.
+
+## 8. Scheduling and Wakeup Model
+
+PerfectIO SHOULD adopt a Tokio-inspired scheduling model.
+
+Tasks that become runnable are made eligible for execution through the scheduler.
+
+A wakeup request MUST NOT directly execute a task inline.
+
+### 8.1 Ready queue
+
+The initial reference scheduler SHOULD use a simple FIFO ready queue.
+
+Its purpose is correctness and predictable behavior, not maximum throughput.
+
+The implementation SHOULD define:
+
+- When tasks enter the ready queue.
+- When tasks leave the ready queue.
+- How duplicate scheduling requests are handled.
+- How waiting tasks are reactivated.
+- How cancellation interacts with wait registrations.
+- How completed tasks are prevented from being scheduled again.
+
+### 8.2 Idempotent wakeups
+
+Wakeup handling MUST be safe against duplicate notifications.
+
+The runtime MUST prevent:
+
+- Double execution of the same task.
+- Multiple ready-queue registrations for one task.
+- Lost wakeups.
+- Stale wait registrations.
+- Waking an already completed task.
+
+The wait registration and task state transition SHOULD be coordinated so that cancellation and wakeup races cannot corrupt scheduler state.
+
+### 8.3 Wait queues
+
+Synchronization primitives SHOULD use explicit wait registrations.
+
+A wait registration conceptually associates:
+
+- A waiting task.
+- The resource or event.
+- The reason for suspension.
+- The wakeup operation.
+- Cancellation cleanup.
+
+The implementation SHOULD ensure that a cancelled task is removed from its wait registration safely.
+
+## 9. Cooperative Scheduling and Fairness
+
+PerfectIO will use cooperative scheduling.
+
+A task runs until it reaches a scheduling or suspension boundary.
+
+The runtime MUST NOT promise arbitrary preemption of Python code.
+
+### 9.1 Initial scheduling policy
+
+The first reference scheduler SHOULD prioritize:
+
+- FIFO runnable-task ordering.
+- Explicit scheduling checkpoints.
+- Safe task wakeups.
+- Cancellation responsiveness.
+- Timer progress.
+- Predictable shutdown.
+
+The initial implementation SHOULD avoid complex work-stealing and multi-thread scheduling.
+
+### 9.2 Cooperative budget
+
+A future scheduler MAY introduce a cooperative execution budget inspired by Tokio.
+
+However, Python cannot reliably preempt arbitrary coroutine code that does not yield.
+
+A cooperative budget can influence PerfectIO-controlled operations and scheduling decisions, but it cannot guarantee fairness against arbitrary synchronous CPU-bound code.
+
+### 9.3 Blocking work
+
+PerfectIO SHOULD provide explicit facilities for blocking work rather than allowing users to assume synchronous operations are automatically safe.
+
+Thread and process integration will be specified in later proposals.
+
+## 10. Timer and Clock Architecture
+
+PerfectIO MUST use a shared monotonic clock abstraction for deadlines and timer scheduling.
+
+Conceptual interface:
+
+```python
+class ClockBackend(Protocol):
+    def monotonic(self) -> float:
+        ...
+
+    def call_at(self, deadline, callback):
+        ...
+
+    def cancel_timer(self, handle):
+        ...
+```
+
+This is a conceptual interface; exact signatures will be refined during implementation.
+
+### 10.1 Timer responsibilities
+
+The timer facility SHOULD support:
+
+- Absolute deadlines.
+- Timer cancellation.
+- Timeout scopes.
+- Sleep operations.
+- Runtime shutdown deadlines.
+- Future periodic scheduling.
+
+Timeouts MUST NOT be independently implemented through unrelated mechanisms when they can use the shared runtime clock.
+
+### 10.2 Initial asyncio integration
+
+The asyncio backend MAY use the event loop's monotonic timer facilities.
+
+The cancellation manager SHOULD remain responsible for the semantic meaning of deadlines.
+
+The backend is responsible for delivering timer notifications.
+
+## 11. Backend Contract
+
+The backend is responsible for providing execution and platform facilities to PerfectIO.
+
+The initial implementation will use asyncio.
+
+The backend contract MUST be defined in terms of behavior, not specific asyncio implementation objects.
+
+### 11.1 Conceptual backend interface
+
+```python
+from typing import Protocol
+
+
+class Backend(Protocol):
+    def current_task(self):
+        ...
+
+    def create_task(
+        self,
+        coro,
+        *,
+        name=None,
+        context=None,
+    ):
+        ...
+
+    def request_cancel(self, task):
+        ...
+
+    def wake_task(self, task):
+        ...
+
+    def monotonic(self) -> float:
+        ...
+
+    def call_at(self, deadline, callback):
+        ...
+
+    async def checkpoint(self):
+        ...
+
+    async def wait_readable(self, resource):
+        ...
+
+    async def wait_writable(self, resource):
+        ...
+```
+
+This interface is illustrative and is not yet a stable implementation contract.
+
+The final interface SHOULD be divided into smaller protocols where responsibilities differ.
+
+### 11.2 Backend responsibilities
+
+A backend MUST define:
+
+- How coroutines are executed.
+- How tasks are created and associated with runtime records.
+- How cancellation requests are delivered.
+- How waiting tasks are awakened.
+- How monotonic time is obtained.
+- How deadlines are scheduled.
+- How I/O readiness is provided when supported.
+- How runtime shutdown is coordinated.
+- How backend-specific errors are translated or exposed.
+
+### 11.3 Backend semantic requirements
+
+A backend MUST preserve the public semantics defined by CEP-001 and CEP-002.
+
+If a backend cannot provide a particular facility or guarantee, it MUST report that limitation rather than silently provide weaker behavior.
+
+PerfectIO SHOULD maintain backend conformance tests.
+
+## 12. Initial Asyncio Backend
+
+The first execution backend will use asyncio.
+
+This decision is pragmatic: asyncio provides mature Python coroutine execution, event-loop integration, timer facilities, networking and interoperability with the existing ecosystem.
+
+However, PerfectIO MUST NOT become merely a thin wrapper around asyncio.
+
+The initial implementation SHOULD own:
+
+- Public task-group semantics.
+- PerfectIO task ownership metadata.
+- Public task-state representation.
+- Cancellation-scope semantics.
+- Deadline ownership.
+- Exception propagation policy.
+- Runtime context.
+- PerfectIO synchronization contracts as they are introduced.
+
+The asyncio backend SHOULD provide:
+
+- Coroutine execution.
+- Initial task scheduling.
+- Timer notifications.
+- I/O readiness integration.
+- Thread integration where supported.
+- Event-loop interoperability.
+
+### 12.1 Asyncio interoperability
+
+PerfectIO SHOULD support integration with existing asyncio applications.
+
+However, interoperability does not mean that PerfectIO can control every third-party asyncio task or guarantee identical behavior for arbitrary asyncio awaits.
+
+The documentation MUST distinguish:
+
+1. Guarantees provided by PerfectIO APIs.
+2. Guarantees provided by the asyncio backend.
+3. Limitations imposed by third-party asyncio code.
+
+### 12.2 uvloop
+
+uvloop is an optional asyncio-compatible event-loop implementation.
+
+PerfectIO SHOULD work with uvloop through the asyncio backend wherever compatibility permits.
+
+uvloop SHOULD NOT be represented as a separate concurrency model or required dependency.
+
+Performance comparisons SHOULD measure both the standard asyncio event loop and uvloop.
+
+## 13. Future Independent PerfectIO Scheduler
+
+The architecture MUST preserve the possibility of a native PerfectIO execution engine.
+
+This scheduler SHOULD eventually own:
+
+- Task execution.
+- Ready queues.
+- Wait queues.
+- Wakeup processing.
+- Cooperative scheduling.
+- Timer integration.
+- Runtime shutdown.
+- Backend-independent task lifecycle execution.
+
+It SHOULD be developed initially as a simple reference scheduler.
+
+Only after correctness and performance characteristics are understood SHOULD it be optimized.
+
+### 13.1 Native optimization
+
+The public API MUST remain pure Python.
+
+Internal components MAY later use:
+
+- Cython.
+- Native extensions.
+- Efficient queue implementations.
+- Optimized timer structures.
+- Platform-specific I/O mechanisms.
+
+Optimization MUST NOT change observable task or cancellation semantics.
+
+### 13.2 Multithreaded execution
+
+A multi-threaded scheduler is not a requirement for the initial architecture.
+
+Work-stealing, parallel task execution and lock-free scheduling SHOULD be considered only after the single-threaded scheduler has stable semantics and measured bottlenecks.
+
+## 14. Runtime Lifecycle
+
+PerfectIO will provide a root runtime entry point:
+
+```python
+perfectio.run(main)
+```
+
+The conceptual lifecycle is:
+
+1. Validate runtime entry conditions.
+2. Select or construct the backend.
+3. Initialize runtime state.
+4. Establish runtime context.
+5. Create the root task.
+6. Execute the root task.
+7. Account for runtime-owned child tasks.
+8. Coordinate cancellation and cleanup.
+9. Shut down backend resources.
+10. Restore the previous runtime context.
+
+### 14.1 Runtime nesting
+
+The initial implementation SHOULD reject nested independent `perfectio.run()` calls within an active PerfectIO runtime on the same execution context.
+
+The library MAY provide a separate integration mechanism for calling PerfectIO APIs from an already-running compatible event loop.
+
+### 14.2 Runtime shutdown
+
+Runtime shutdown MUST be structured.
+
+The runtime MUST account for its owned tasks and resources before reporting successful shutdown.
+
+If a task prevents shutdown from completing, the runtime SHOULD provide diagnostic information.
+
+The exact shutdown timeout and escalation policy will be defined in a later proposal.
+
+## 15. Runtime Capabilities
+
+A backend MAY expose a capability description.
+
+Conceptual model:
+
+```python
+@dataclass(frozen=True, slots=True)
+class RuntimeCapabilities:
+    supports_io: bool
+    supports_subprocesses: bool
+    supports_threads: bool
+    supports_networking: bool
+    supports_native_cancellation: bool
+    supports_task_introspection: bool
+```
+
+Capabilities MUST describe actual supported behavior.
+
+A capability flag MUST NOT be interpreted as a guarantee that two backends implement a facility with identical performance or internal mechanics.
+
+Capability discovery SHOULD be separate from runtime identity.
+
+## 16. Runtime Observability
+
+PerfectIO SHOULD provide optional runtime lifecycle instrumentation.
+
+Inspired by Curio's scheduler activation model, internal lifecycle events MAY include:
+
+```python
+class RuntimeObserver:
+    def task_created(self, task):
+        ...
+
+    def task_scheduled(self, task):
+        ...
+
+    def task_suspended(self, task, reason):
+        ...
+
+    def task_resumed(self, task):
+        ...
+
+    def task_completed(self, task, outcome):
+        ...
+```
+
+These hooks may later support:
+
+- Task-tree visualization.
+- Scheduler tracing.
+- Deadlock diagnostics.
+- Long-running task detection.
+- Runtime metrics.
+- Performance profiling.
+- Debugger integrations.
+
+Instrumentation MUST NOT be allowed to corrupt scheduler invariants.
+
+Observer failures SHOULD be isolated and reported through a documented diagnostics mechanism.
+
+## 17. Backend Compatibility and Reference Implementations
+
+PerfectIO will use different projects as references for different responsibilities.
+
+| Project | Architectural role |
+|---|---|
+| Trio | Structured concurrency and cancellation semantics |
+| AnyIO | Public API conventions and backend abstraction |
+| Curio | Kernel boundary and scheduler-operation separation |
+| Tokio | Task state, wakeups, scheduling and timer architecture |
+| asyncio | Initial execution and ecosystem interoperability |
+| sniffio | Runtime identification |
+| uvloop | asyncio event-loop optimization |
+
+PerfectIO MUST NOT assume that these projects are interchangeable execution engines.
+
+Any future adapter or backend MUST pass PerfectIO's semantic conformance tests.
+
+## 18. Testing Requirements
+
+The implementation MUST include tests for:
+
+### Runtime context
+
+- Runtime identity established at entry.
+- Runtime identity restored at exit.
+- Runtime identity available in child tasks.
+- Context isolation between sibling tasks.
+- Context propagation to supported worker threads.
+- Runtime access outside an active runtime.
+- Runtime behavior across separate threads.
+
+### Kernel and scheduling
+
+- Task registration.
+- Ready-queue transitions.
+- Wait-queue registration and removal.
+- Duplicate wakeup handling.
+- Cancellation during waiting.
+- No lost wakeups.
+- No duplicate task execution.
+- Terminal tasks cannot become runnable again.
+- Task state transitions remain valid.
+
+### Backend
+
+- Task creation.
+- Cancellation delivery.
+- Timer scheduling.
+- Deadline handling.
+- Runtime shutdown.
+- I/O readiness where supported.
+- Backend conformance against CEP-001 and CEP-002.
+
+### Interoperability
+
+- Standard asyncio event loop.
+- uvloop where available.
+- Existing asyncio application integration.
+- Clearly documented behavior for unsupported or incompatible execution contexts.
+
+## 19. Implementation Phases
+
+The implementation SHOULD proceed incrementally.
+
+### Phase 1 — Runtime contracts
+
+- Finalize CEP-001, CEP-002 and CEP-003.
+- Build semantic tests.
+- Define internal protocols.
+- Establish task and runtime state models.
+
+### Phase 2 — Asyncio reference backend
+
+- Implement runtime entry.
+- Implement PerfectIO task groups.
+- Implement cancellation manager.
+- Implement task metadata and introspection.
+- Validate task-group and cancellation semantics.
+
+### Phase 3 — Synchronization and I/O integration
+
+- Implement cancellation-safe synchronization primitives.
+- Implement memory streams.
+- Implement shared timer integration.
+- Validate wait queues and wakeup behavior.
+
+### Phase 4 — Reference kernel
+
+- Implement a small scheduler model.
+- Validate ready queues and task-state transitions.
+- Introduce explicit kernel operations.
+- Test scheduler invariants independently.
+
+### Phase 5 — Native optimization
+
+- Profile real workloads.
+- Identify measured bottlenecks.
+- Optimize selected components.
+- Evaluate Cython and native data structures.
+
+### Phase 6 — Independent execution engine
+
+- Implement the independent scheduler.
+- Add backend conformance tests.
+- Evaluate I/O driver integration.
+- Compare behavior and performance against asyncio and uvloop.
+
+## 20. Open Questions
+
+1. Should the runtime context expose a public runtime object or only runtime identity and selected metadata?
+2. Should backend selection be explicit through `perfectio.run(..., backend=...)`, configured globally, or both?
+3. Should backend protocols be public extension points or initially private implementation contracts?
+4. Should the independent scheduler be single-threaded initially, with multithreading considered later?
+5. Should runtime observers be public plugins or private diagnostic hooks in the first release?
+6. What level of asyncio interoperability should be guaranteed in the first stable release?
+7. Should runtime capabilities be static or dynamically discoverable?
+8. Should the timer driver be part of the core backend protocol or a separate internal component?
+
+These questions SHOULD be answered through reference implementation work and conformance tests.
+
+## 21. Summary
+
+CEP-003 establishes the execution architecture of PerfectIO.
+
+The core principle is:
+
+**PerfectIO owns concurrency semantics; the backend owns execution mechanisms.**
+
+The initial implementation will use asyncio for practical interoperability, while a small kernel boundary preserves the option of an independent scheduler.
+
+Curio informs the kernel design. Tokio informs scheduling and wakeup architecture. AnyIO and Trio inform the public concurrency model. sniffio informs runtime identification. uvloop informs performance evaluation.
+
+This separation allows PerfectIO to evolve without making its public API dependent on a particular event loop or scheduler.
