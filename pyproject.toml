@@ -1,0 +1,98 @@
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+
+[project]
+name = "perfectio"
+version = "0.0.1.dev0"
+description = "Structured concurrency for modern Python"
+readme = "README.md"
+requires-python = ">=3.14"
+license = { text = "AGPL-3.0-only" }
+authors = [
+    { name = "PerfectIO Contributors" },
+]
+keywords = [
+    "async",
+    "anyio",
+    "asyncio",
+    "concurrency",
+    "coroutines",
+    "runtime",
+    "scheduler",
+    "structured-concurrency",
+    "trio",
+
+]
+
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Framework :: AsyncIO",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: GNU Affero General Public License v3",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Topic :: Software Development :: Libraries",
+]
+
+dependencies = []
+
+
+[project.optional-dependencies]
+test = [
+    "pytest>=9.2",
+    "pytest-cov>=6",
+]
+
+
+[project.urls]
+Homepage = "https://github.com/auvipy/perfectio"
+Repository = "https://github.com/auvipy/perfectio"
+Issues = "https://github.com/auvipy/perfectio/issues"
+Changelog = "https://github.com/auvipy/perfectio/blob/main/CHANGELOG.md"
+
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/perfectio"]
+
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/src",
+    "/tests",
+    "/docs",
+    "/README.md",
+    "/LICENSE",
+    "/CHANGELOG.md",
+    "/pyproject.toml",
+    "/tox.toml",
+]
+
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = [
+    "-ra",
+]
+strict_markers = true
+markers = [
+    "memory: memory allocation and leak regression tests",
+    "benchmark: performance benchmark tests",
+    "integration: integration tests requiring external resources",
+]
+
+
+[tool.coverage.run]
+branch = true
+source = ["perfectio"]
+relative_files = true
+
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true

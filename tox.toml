@@ -1,0 +1,66 @@
+# PerfectIO development and CI environments.
+# tox-uv is installed alongside tox in the invoking environment; these
+# environments use uv for fast virtual-environment creation and installation.
+requires = ["tox>=4.20"]
+env_list = ["py314", "py315", "lint"]
+
+[env_run_base]
+runner = "uv-venv-runner"
+description = "Run the test suite on {base_python}"
+package = "editable"
+deps = [
+  "pytest",
+  "pytest-cov",
+]
+commands = [
+  ["pytest", "--cov=perfectio", "--cov-report=term-missing", "--cov-report=xml", "tests"],
+]
+
+[env.py314]
+base_python = "3.14"
+
+[env.py315]
+base_python = "3.15"
+
+[env.lint]
+base_python = "3.14"
+skip_install = true
+deps = ["ruff"]
+commands = [
+  ["ruff", "check", "."],
+  ["ruff", "format", "--check", "."],
+]
+
+# Dedicated memory-profiling environment. Keep it out of the default env_list
+# so the ordinary PR feedback loop remains fast.
+[env.memray]
+base_python = "3.14"
+runner = "uv-venv-runner"
+package = "editable"
+deps = [
+  "pytest",
+  "pytest-cov",
+  "pytest-memray",
+]
+commands = [
+  ["pytest", "--memray", "--cov=perfectio", "tests"],
+]
+
+# Scalene profiles a representative benchmark workload, not the unit-test suite.
+# Override SCALENE_TARGET when invoking tox if the benchmark entry point changes.
+[env.scalene]
+base_python = "3.14"
+runner = "uv-venv-runner"
+skip_install = false
+deps = ["scalene"]
+commands = [
+  ["scalene", "run", "--cpu-only", "-o", "scalene-profile.json", { replace = "env", name = "SCALENE_TARGET", default = "benchmarks/run.py" }],
+]
+
+# Optional typing environment. It is deliberately not in the default matrix
+# until the project's public typing baseline and configuration are established.
+[env.type]
+base_python = "3.14"
+skip_install = true
+deps = ["mypy"]
+commands = [["mypy", "src/perfectio"]]

@@ -1,0 +1,51 @@
+
+name: Performance profiling
+
+on:
+  schedule:
+    # Every Sunday at 02:00 UTC
+    - cron: "0 2 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: profiling-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scalene:
+    name: Scalene profiling
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Install tox
+        run: uv tool install tox --with tox-uv --with tox-docker
+
+      - name: Run Scalene benchmarks
+        run: tox run -e scalene
+
+      - name: Upload profiling results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: perfectio-scalene-profile
+          path: |
+            scalene-profile.json
+            scalene-profile.html
+            benchmark-results/
+          if-no-files-found: warn
+          retention-days: 14
