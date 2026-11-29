@@ -1,7 +1,11 @@
-"""Small FIFO ready queue implementing the initial scheduler policy."""
+"""FIFO ready queue. The scheduler selects tasks; it never executes them."""
+
+from __future__ import annotations
 
 from collections import deque
 from typing import TYPE_CHECKING
+
+from perfectio._core.task_state import TaskState
 
 if TYPE_CHECKING:
     from perfectio._core.task import TaskControlBlock
@@ -15,8 +19,7 @@ class FIFOReadyQueue:
     def __init__(self) -> None:
         self._items: deque[TaskControlBlock] = deque()
 
-    def enqueue(self, task: "TaskControlBlock") -> None:
-        from perfectio._core.task_state import TaskState
+    def enqueue(self, task: TaskControlBlock) -> None:
         if task.state.terminal:
             raise RuntimeError("cannot enqueue a terminal task")
         if task.state is not TaskState.RUNNABLE:
@@ -26,7 +29,7 @@ class FIFOReadyQueue:
         task.queued = True
         self._items.append(task)
 
-    def dequeue(self) -> "TaskControlBlock | None":
+    def next(self) -> TaskControlBlock | None:
         if not self._items:
             return None
         task = self._items.popleft()

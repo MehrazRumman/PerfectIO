@@ -6,8 +6,7 @@ The TCB is kernel-owned. Public callers receive TaskInfo snapshots instead.
 from __future__ import annotations
 
 from contextvars import Context
-from dataclasses import dataclass, field
-from types import CoroutineType
+from dataclasses import dataclass
 from typing import Any, Coroutine
 
 from .task_state import TaskState
@@ -21,13 +20,22 @@ class TaskControlBlock:
     context: Context
     parent_id: int | None = None
     state: TaskState = TaskState.CREATED
-    outcome: Any = None
-    exception: BaseException | None = None
+
+    # Scheduling and coroutine stepping
+    queued: bool = False
+    started: bool = False
+    send_value: Any = None
+    throw_exception: BaseException | None = None
+
+    # Ownership, cancellation and waits
     group: Any = None
     scope: Any = None
     generation: int = 0
-    queued: bool = False
     wait_registration: Any = None
+
+    # Terminal outcome
+    result: Any = None
+    exception: BaseException | None = None
 
     def transition(self, new_state: TaskState) -> None:
         """Apply a guarded lifecycle transition.
@@ -55,12 +63,12 @@ class TaskControlBlock:
             )
         self.state = new_state
 
-    def finish(self, *, value: Any = None,
+    def finish(self, *, result: Any = None,
                exception: BaseException | None = None) -> None:
         """Record exactly one terminal outcome from a running task."""
         if self.state is not TaskState.RUNNING:
             raise RuntimeError("only a running task can finish")
-        self.outcome = value
+        self.result = result
         self.exception = exception
         from perfectio._cancellation.exceptions import Cancelled
         if exception is None:
