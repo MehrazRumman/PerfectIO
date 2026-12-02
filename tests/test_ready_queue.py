@@ -23,9 +23,9 @@ def test_fifo_and_duplicate_prevention():
     with pytest.raises(RuntimeError):
         queue.enqueue(first)
     queue.enqueue(second)
-    assert queue.dequeue() is first
-    assert queue.dequeue() is second
-    assert queue.dequeue() is None
+    assert queue.next() is first
+    assert queue.next() is second
+    assert queue.next() is None
 
 
 def test_only_runnable_tasks_can_be_enqueued():

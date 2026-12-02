@@ -18,9 +18,9 @@ def test_lifecycle_and_success_outcome():
     task = make_task()
     task.transition(TaskState.RUNNABLE)
     task.transition(TaskState.RUNNING)
-    task.finish(value=42)
+    task.finish(result=42)
     assert task.state is TaskState.SUCCEEDED
-    assert task.outcome == 42
+    assert task.result == 42
 
 
 def test_failure_and_cancelled_classification():
