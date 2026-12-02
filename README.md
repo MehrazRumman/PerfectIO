@@ -1,80 +1,103 @@
-# PerfectIO — Phase 2 kernel walking skeleton
+# PerfectIO
 
-This is an intentionally small, pure-Python Phase 2 draft based on Architecture Specification v0.2, CEP-001 v0.3, CEP-002 v0.3 and CEP-003 v0.6.1.
+**PerfectIO** is an independent structured-concurrency runtime and asynchronous execution engine for modern Python (**Python 3.14+**).
 
-It demonstrates an independent kernel advancing native Python coroutines, an independent FIFO scheduler, task lifecycle transitions, per-task `contextvars.Context`, a single `checkpoint` trap, batched `run_until_idle()`, a minimal native `run()` loop, and loud rejection of unsupported yields. It does not use `asyncio.Task` to execute PerfectIO tasks.
+It pairs a familiar **Trio / AnyIO-style structured-concurrency API** with an independently designed **kernel, scheduler, and I/O-driver architecture** inspired by Curio and Tokio. Rather than wrapping `asyncio`, PerfectIO owns its task lifecycle, coroutine stepping, scheduling, cancellation delivery, and I/O integration—while offering explicit compatibility with `asyncio` and `uvloop` as integration options.
 
-## Quick start
+> **Status:** Early Pre-Alpha (**Phase 2 walking skeleton**). Not yet a full structured-concurrency release.
+
+---
+
+## Why PerfectIO?
+
+- **Structured concurrency by default:** Tasks live inside explicit scopes and task groups with clear ownership—no fire-and-forget task leaks.
+- **Independent kernel & scheduler:** Native Python coroutines are stepped directly by PerfectIO's kernel via explicit traps, decoupled from `asyncio.Task`.
+- **Clean architectural boundaries:** Strict separation between the public API, kernel, scheduler, cancellation, and OS I/O drivers.
+- **Compatibility without lock-in:** `asyncio` and `uvloop` are supported as optional integration layers, not architectural foundations.
+
+---
+
+## Architecture Overview
+
+```text
+  Public API          TaskGroups, CancelScopes, Streams, Sync Primitives
+      │
+  Runtime             Lifecycle, Runtime Context, Diagnostics, Configuration
+      │
+  Kernel              Task Control Blocks (TCBs), Coroutine Stepping, Trap Dispatch
+      │
+  Scheduler           Runnable Queues, Wait Queues, Timers, Wakeup Coordination
+      │
+  I/O Drivers         Native OS I/O Drivers  |  Optional asyncio / uvloop Adapters
+```
+
+See [High-level-architectural-design.md](High-level-architectural-design.md) for the full specification.
+
+---
+
+## Quick Start (Phase 2 Prototype)
+
+Requires **Python 3.14+**.
 
 ```python
 from perfectio import checkpoint, run
 
-async def main():
+
+async def main() -> int:
     print("before")
     await checkpoint()
     print("after")
     return 42
 
+
 assert run(main()) == 42
 ```
 
-## Status and deliberate exclusions
+### What works today vs. what's next
 
-This is a Phase 2 walking skeleton, not a usable structured-concurrency release. It intentionally does not implement task groups, waits/reschedule, abort registrations, timers, cancellation delivery, sleep, I/O, inbox/thread wakeups, hosted modes, uvloop integration, instruments, or shutdown cancellation. Those belong to later phases in CEP-003 §24. The internal `_spawn` exists to test kernel scheduling; it is not a public task-spawning API and does not yet provide CEP-001 ownership guarantees.
+- **Implemented (Phase 2):** `Runtime` & `run()`, `Kernel` with `TaskControlBlock` lifecycle states, `FIFOReadyQueue` scheduler, per-task `contextvars.Context`, `checkpoint()` trap, and `CancelScope` state model.
+- **Upcoming (Phase 3+):** `wait` / `reschedule` traps, timers & deadlines, kernel-integrated cancellation delivery, native I/O drivers, `TaskGroup`, synchronization primitives, streams, and `asyncio` compatibility.
 
-The benchmark is a smoke baseline only. Its workloads are not semantically equivalent and must not be used to claim a performance advantage. Run it on Python 3.14/3.15 after installing the project; this environment's test run may use an older interpreter and is not a target-version certification.
 ---
 
-## CI foundation draft
+## Development & Testing
 
-This section describes the standalone CI configuration setup:
+```bash
+# Create and activate a Python 3.14+ virtual environment
+python3 -m venv .venv
+source .venv/bin/activate
 
-### Files
+# Install in editable mode with test dependencies
+pip install -e ".[test]"
 
-- `tox.toml`: tox environments using the tox-uv runner.
-- `.github/workflows/python-ci.yml`: fast PR checks (Ruff + Python 3.14/3.15 tests).
-- `.github/workflows/memory.yml`: pytest-memray checks, path-filtered on PRs and
-  also scheduled/manual.
-- `.github/workflows/profiling.yml`: scheduled/manual Scalene profiling.
-
-### Local usage
-
-Install the tox plugins into the same environment as tox:
-
-```console
-python -m pip install --upgrade "tox>=4.20" tox-uv tox-docker
+# Run the test suite
+pytest
 ```
 
-Then run:
+Or run lint and target-version matrices via `tox` ([tox.toml](tox.toml)):
 
-```console
+```bash
+python -m pip install --upgrade "tox>=4.20" tox-uv
 tox run -e lint,py314,py315
-tox run -e memray
-SCALENE_TARGET=benchmarks/run.py tox run -e scalene
 ```
 
-### Important integration notes
+---
 
-1. The project is assumed to use a `src/perfectio` package layout and a `tests/`
-   directory. Adjust the coverage source or test path if the repository differs.
-2. `tox-docker` is installed in the tox host environment, but no Docker service
-   is started by these fast jobs. Add tox-docker service declarations only when
-   a test environment actually needs a broker, database, or other container.
-3. The Scalene workflow expects a real benchmark entry point. The initial
-   `benchmarks/run.py` path is a deliberate placeholder until the benchmark
-   harness exists; the workflow accepts another target via manual dispatch.
-4. `pytest-memray` instruments the test run. As the project grows, mark focused
-   allocation-sensitive tests and narrow the Memray job to those tests if a full
-   instrumented suite becomes too slow. Add measured `limit_memory` and
-   `limit_leaks` budgets only after establishing stable baselines.
-5. `type` is provided as an opt-in tox environment, not a required CI check,
-   until PerfectIO's typing configuration and baseline are agreed.
-6. The test matrix is Linux-only for fast feedback. Add macOS/Windows jobs when
-   native I/O driver coverage makes cross-platform behavior testable.
+## Design Documents & CEPs
 
-### Scope
+| Document | Focus |
+|---|---|
+| [High-level-architectural-design.md](High-level-architectural-design.md) | Full architecture specification, invariants, and 10-phase roadmap |
+| [0.Semantic_Reference_Matrix.md](0.Semantic_Reference_Matrix.md) | Observable semantic & conformance requirements |
+| [1.Task_Model_and_Structured_Concurrency_Semantics.md](1.Task_Model_and_Structured_Concurrency_Semantics.md) | CEP-001: Task lifecycle, ownership, and `TaskGroup` |
+| [2.Cancellation_Scopes_and_Exception_Propagation.md](2.Cancellation_Scopes_and_Exception_Propagation.md) | CEP-002: `CancelScope`, deadlines, shielding, and `ExceptionGroup` |
+| [3.Runtime_Context_and_Kernel_Architecture.md](3.Runtime_Context_and_Kernel_Architecture.md) | CEP-003: Runtime context, kernel, scheduler, and I/O architecture |
+| [4.PerfectIO_Public_API_and_Package_Architecture.md](4.PerfectIO_Public_API_and_Package_Architecture.md) | CEP-004: Public API and package layout |
+| [docs/phase-2-scope.md](docs/phase-2-scope.md) | Current Phase 2 scope and deferred items |
+| [docs/implementation-notes.md](docs/implementation-notes.md) | Draft coverage and integration notes |
 
-This is a CI scaffold, not a claim that every command has been validated against
-PerfectIO's current repository tree. It intentionally avoids inventing Docker
-services, benchmark modules, type-checking policy, or memory budgets that have
-not yet been established.
+---
+
+## License
+
+[AGPL-3.0-only](LICENSE)
