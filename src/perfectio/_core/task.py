@@ -9,6 +9,7 @@ from contextvars import Context
 from dataclasses import dataclass
 from typing import Any, Coroutine
 
+from .exceptions import Cancelled
 from .task_state import TaskState
 
 
@@ -70,7 +71,6 @@ class TaskControlBlock:
             raise RuntimeError("only a running task can finish")
         self.result = result
         self.exception = exception
-        from perfectio._cancellation.exceptions import Cancelled
         if exception is None:
             terminal = TaskState.SUCCEEDED
         elif isinstance(exception, Cancelled):

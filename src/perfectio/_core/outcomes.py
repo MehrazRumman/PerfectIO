@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from typing import Any
 
-from perfectio._cancellation.exceptions import Cancelled
+from .exceptions import Cancelled
 
 
 @dataclass(frozen=True, slots=True)

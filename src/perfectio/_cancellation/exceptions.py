@@ -2,11 +2,12 @@
 
 from enum import Enum, auto
 
-
-class Cancelled(BaseException):
-    """PerfectIO cancellation; intentionally distinct from asyncio cancellation."""
+from perfectio._core.exceptions import Cancelled
 
 
 class Abort(Enum):
     SUCCEEDED = auto()
     FAILED = auto()
+
+
+__all__ = ["Abort", "Cancelled"]
