@@ -43,7 +43,9 @@ deps = [
   "pytest-memray",
 ]
 commands = [
-  ["pytest", "--memray", "--cov=perfectio", "tests"],
+  ["pytest", "--memray", "--most-allocations=10", "tests"],
+  ["memray", "run", "-f", "-o", "memray-profile.bin", "-m", "pytest", "tests"],
+  ["memray", "flamegraph", "-f", "memray-profile.bin", "-o", "memray-flamegraph.html"],
 ]
 
 # Scalene profiles a representative benchmark workload, not the unit-test suite.

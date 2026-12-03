@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: write
 
 concurrency:
   group: memory-${{ github.workflow }}-${{ github.ref }}
@@ -36,4 +37,36 @@ jobs:
         run: uv tool install tox --with tox-uv --with tox-docker
 
       - name: Run Memray tests
-        run: tox run -e memray
+        run: |
+          set -o pipefail
+          tox run -e memray | tee memray-report.txt
+
+      - name: Generate memory report summary
+        if: always()
+        run: |
+          {
+            echo "### Memory Report (Python 3.14)"
+            echo ""
+            echo "Visual HTML flamegraph uploaded as artifact \`memray-report\` (\`memray-flamegraph.html\`) in [this workflow run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})."
+            echo ""
+            echo "\`\`\`text"
+            awk '/MEMRAY REPORT/,/passed in|failed in|error in/' memray-report.txt | head -n 160 || tail -n 60 memray-report.txt || true
+            echo "\`\`\`"
+          } > memory-summary.md
+          cat memory-summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload memory report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: memray-report
+          path: |
+            memray-flamegraph.html
+            memray-report.txt
+          if-no-files-found: ignore
+
+      - name: Comment PR with memory report
+        if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh pr comment "${{ github.event.pull_request.number }}" --body-file memory-summary.md --edit-last || gh pr comment "${{ github.event.pull_request.number }}" --body-file memory-summary.md
