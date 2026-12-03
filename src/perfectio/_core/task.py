@@ -12,6 +12,21 @@ from typing import Any, Coroutine
 from .exceptions import Cancelled
 from .task_state import TaskState
 
+# Prebuilt at import time to avoid allocating 1 dict + 4 sets on every transition() call.
+_EMPTY_TRANSITIONS: frozenset[TaskState] = frozenset()
+_ALLOWED_TRANSITIONS: dict[TaskState, frozenset[TaskState]] = {
+    TaskState.CREATED: frozenset({TaskState.RUNNABLE}),
+    TaskState.RUNNABLE: frozenset({TaskState.RUNNING}),
+    TaskState.RUNNING: frozenset({
+        TaskState.RUNNABLE,
+        TaskState.WAITING,
+        TaskState.SUCCEEDED,
+        TaskState.FAILED,
+        TaskState.CANCELLED,
+    }),
+    TaskState.WAITING: frozenset({TaskState.RUNNABLE}),
+}
+
 
 @dataclass(slots=True, eq=False)
 class TaskControlBlock:
@@ -49,16 +64,7 @@ class TaskControlBlock:
             )
         if new_state is self.state:
             return
-        allowed = {
-            TaskState.CREATED: {TaskState.RUNNABLE},
-            TaskState.RUNNABLE: {TaskState.RUNNING},
-            TaskState.RUNNING: {
-                TaskState.RUNNABLE, TaskState.WAITING,
-                TaskState.SUCCEEDED, TaskState.FAILED, TaskState.CANCELLED,
-            },
-            TaskState.WAITING: {TaskState.RUNNABLE},
-        }
-        if new_state not in allowed.get(self.state, set()):
+        if new_state not in _ALLOWED_TRANSITIONS.get(self.state, _EMPTY_TRANSITIONS):
             raise RuntimeError(
                 f"invalid task transition: {self.state.value} -> {new_state.value}"
             )
