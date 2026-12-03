@@ -1,8 +1,8 @@
 from contextvars import copy_context
 import pytest
 
+from perfectio import TaskState
 from perfectio._core.task import TaskControlBlock
-from perfectio._core.task_state import TaskState
 from perfectio._scheduler.fifo import FIFOReadyQueue
 
 
@@ -11,7 +11,9 @@ async def _noop():
 
 
 def task(task_id):
-    item = TaskControlBlock(task_id, str(task_id), object(), copy_context())
+    coro = _noop()
+    coro.close()  # Real coroutine, closed immediately to avoid "never awaited" warning.
+    item = TaskControlBlock(task_id, str(task_id), coro, copy_context())
     item.transition(TaskState.RUNNABLE)
     return item
 
@@ -30,6 +32,8 @@ def test_fifo_and_duplicate_prevention():
 
 def test_only_runnable_tasks_can_be_enqueued():
     queue = FIFOReadyQueue()
-    item = TaskControlBlock(1, "new", object(), copy_context())
+    coro = _noop()
+    coro.close()
+    item = TaskControlBlock(1, "new", coro, copy_context())
     with pytest.raises(RuntimeError):
         queue.enqueue(item)

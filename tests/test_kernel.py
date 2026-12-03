@@ -1,8 +1,7 @@
 import pytest
-from perfectio import Runtime, checkpoint, run
+from perfectio import Runtime, TaskState, checkpoint, run
 from perfectio._core.context import current_task_tcb, current_runtime
 from perfectio._core.kernel import Kernel
-from perfectio._core.task_state import TaskState
 
 @pytest.mark.parametrize("count", [0, 1, 3, 20])
 def test_run_returns_root_result_after_checkpoints(count):

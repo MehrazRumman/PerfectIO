@@ -2,8 +2,7 @@ from contextvars import copy_context
 import pytest
 
 from perfectio._core.task import TaskControlBlock
-from perfectio import TaskState
-from perfectio._cancellation.exceptions import Cancelled
+from perfectio import Cancelled, TaskState
 
 
 async def _noop():
@@ -11,7 +10,9 @@ async def _noop():
 
 
 def make_task():
-    return TaskControlBlock(1, "test", object(), copy_context())
+    coro = _noop()
+    coro.close()  # Real coroutine, closed immediately to avoid "never awaited" warning.
+    return TaskControlBlock(1, "test", coro, copy_context())
 
 
 def test_lifecycle_and_success_outcome():

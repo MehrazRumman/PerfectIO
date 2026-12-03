@@ -1,6 +1,6 @@
 import pytest
+from perfectio import TaskState
 from perfectio._core.task import TaskControlBlock
-from perfectio._core.task_state import TaskState
 from perfectio._scheduler.fifo import FIFOReadyQueue
 from contextvars import copy_context
 

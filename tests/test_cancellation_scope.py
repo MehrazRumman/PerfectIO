@@ -1,10 +1,9 @@
-from contextvars import ContextVar
+from contextvars import copy_context
 import pytest
 
+from perfectio import Cancelled, TaskState
 from perfectio._core.context import _current_task
 from perfectio._core.task import TaskControlBlock
-from perfectio._core.task_state import TaskState
-from perfectio._cancellation.exceptions import Cancelled
 from perfectio._cancellation.scopes import (
     CancelScope, cancel_pending_from, current_effective_deadline,
     task_cancel_pending,
@@ -23,7 +22,9 @@ async def _noop():
 
 
 def task_context():
-    task = TaskControlBlock(1, "test", object(), __import__("contextvars").copy_context())
+    coro = _noop()
+    coro.close()  # Real coroutine, closed immediately to avoid "never awaited" warning.
+    task = TaskControlBlock(1, "test", coro, copy_context())
     task.state = TaskState.RUNNING
     token = _current_task.set(task)
     return task, token
