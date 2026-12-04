@@ -8,7 +8,7 @@ from perfectio._core.context import _current_runtime, _current_task
 from perfectio._core.task import TaskControlBlock
 from perfectio._core.task_state import TaskState
 from perfectio._core.traps import is_checkpoint_trap
-from perfectio._scheduler.fifo import FIFOReadyQueue
+from perfectio._scheduler.protocol import Scheduler
 
 
 @dataclass(frozen=True, slots=True)
@@ -24,8 +24,8 @@ class Kernel:
     cancellation delivery, inbox and I/O are later phases.
     """
     __slots__ = ("scheduler", "runtime", "tasks", "_next_id", "_running")
-    def __init__(self, runtime: object, scheduler: FIFOReadyQueue | None = None) -> None:
-        self.scheduler = scheduler or FIFOReadyQueue()
+    def __init__(self, runtime: object, scheduler: Scheduler) -> None:
+        self.scheduler = scheduler
         self.runtime = runtime
         self.tasks: dict[int, TaskControlBlock] = {}
         self._next_id = 1
