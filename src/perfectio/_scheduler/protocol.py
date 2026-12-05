@@ -13,11 +13,11 @@ class Scheduler(Protocol):
     """Scheduling policy contract for selecting runnable tasks.
 
     Implementations select tasks and never execute them or mutate task state,
-    ownership, cancellation state, or outcomes.
+    ``queued`` flags, ownership, cancellation state, or outcomes.
     """
 
     def enqueue(self, task: TaskControlBlock) -> None:
-        """Add a RUNNABLE, non-queued task to the ready set."""
+        """Add a RUNNABLE, non-queued task (validated by Kernel) to the ready set."""
         ...
 
     def next(self) -> TaskControlBlock | None:

@@ -1,54 +1,76 @@
+from contextvars import copy_context
+
 import pytest
-from perfectio import TaskState
+
+from perfectio import TaskState, checkpoint
 from perfectio._core.kernel import Kernel
 from perfectio._core.task import TaskControlBlock
 from perfectio._scheduler import FIFOReadyQueue, Scheduler
-from contextvars import copy_context
 
-async def noop(): pass
 
-def test_fifo_and_duplicate_guard():
-    q = FIFOReadyQueue()
-    coroutines = [noop(), noop()]
-    tasks = [TaskControlBlock(i, str(i), coroutines[i - 1], copy_context()) for i in (1, 2)]
-    for task in tasks:
-        task.transition(TaskState.RUNNABLE)
-        q.enqueue(task)
-    with pytest.raises(RuntimeError):
-        q.enqueue(tasks[0])
-    assert q.next() is tasks[0]
-    assert q.next() is tasks[1]
-    assert q.next() is None
-    for coro in coroutines:
-        coro.close()
+async def _noop():
+    return None
 
-def test_only_runnable_can_be_enqueued():
-    q = FIFOReadyQueue()
-    coro = noop()
-    with pytest.raises(RuntimeError):
-        q.enqueue(TaskControlBlock(1, "x", coro, copy_context()))
+
+class _LIFOScheduler:
+    def __init__(self) -> None:
+        self._items: list[TaskControlBlock] = []
+
+    def enqueue(self, task: TaskControlBlock) -> None:
+        self._items.append(task)
+
+    def next(self) -> TaskControlBlock | None:
+        return self._items.pop() if self._items else None
+
+    def __len__(self) -> int:
+        return len(self._items)
+
+
+def _closed_task(task_id: int) -> TaskControlBlock:
+    coro = _noop()
     coro.close()
+    return TaskControlBlock(task_id, str(task_id), coro, copy_context())
 
 
 def test_fifo_implements_scheduler_protocol():
     assert isinstance(FIFOReadyQueue(), Scheduler)
 
 
-def test_kernel_accepts_custom_scheduler_without_inheritance():
-    class LIFOScheduler:
-        def __init__(self) -> None:
-            self._items: list[TaskControlBlock] = []
+@pytest.mark.parametrize("scheduler_factory", [FIFOReadyQueue, _LIFOScheduler])
+def test_kernel_enforces_duplicate_guard_across_schedulers(scheduler_factory):
+    kernel = Kernel(runtime=object(), scheduler=scheduler_factory())
+    task = _closed_task(1)
+    task.transition(TaskState.RUNNABLE)
 
-        def enqueue(self, task: TaskControlBlock) -> None:
-            self._items.append(task)
+    kernel._enqueue(task)
+    assert task.queued is True
+    with pytest.raises(RuntimeError, match="already present"):
+        kernel._enqueue(task)
 
-        def next(self) -> TaskControlBlock | None:
-            return self._items.pop() if self._items else None
+    assert kernel._next_runnable() is task
+    assert task.queued is False
 
-        def __len__(self) -> int:
-            return len(self._items)
 
-    scheduler = LIFOScheduler()
+@pytest.mark.parametrize("scheduler_factory", [FIFOReadyQueue, _LIFOScheduler])
+def test_kernel_rejects_non_runnable_and_terminal_enqueue(scheduler_factory):
+    kernel = Kernel(runtime=object(), scheduler=scheduler_factory())
+
+    created = _closed_task(1)
+    with pytest.raises(RuntimeError, match="RUNNABLE"):
+        kernel._enqueue(created)
+    assert created.queued is False
+
+    terminal = _closed_task(2)
+    terminal.transition(TaskState.RUNNABLE)
+    terminal.transition(TaskState.RUNNING)
+    terminal.finish(result=None)
+    with pytest.raises(RuntimeError, match="terminal"):
+        kernel._enqueue(terminal)
+    assert terminal.queued is False
+
+
+def test_kernel_accepts_custom_scheduler_and_tracks_queued_across_checkpoints():
+    scheduler = _LIFOScheduler()
     assert isinstance(scheduler, Scheduler)
 
     kernel = Kernel(runtime=object(), scheduler=scheduler)
@@ -57,10 +79,49 @@ def test_kernel_accepts_custom_scheduler_without_inheritance():
     order: list[str] = []
 
     async def record(label: str) -> None:
-        order.append(label)
+        order.append(f"{label}:1")
+        await checkpoint()
+        order.append(f"{label}:2")
 
-    kernel._spawn(record("first"))
-    kernel._spawn(record("second"))
-    kernel.run_until_idle()
+    first = kernel._spawn(record("first"))
+    second = kernel._spawn(record("second"))
+    assert first.queued is True
+    assert second.queued is True
 
-    assert order == ["second", "first"]
+    idle = kernel.run_until_idle()
+    assert idle.runnable is True
+    # LIFO pops the newly re-enqueued `second` before `first` within batch 1.
+    assert order == ["second:1", "second:2"]
+    assert second.queued is False
+    assert first.queued is True
+
+    idle = kernel.run_until_idle()
+    assert idle.runnable is True
+    assert order == ["second:1", "second:2", "first:1"]
+    assert first.queued is True
+
+    idle = kernel.run_until_idle()
+    assert idle.runnable is False
+    assert order == ["second:1", "second:2", "first:1", "first:2"]
+    assert first.queued is False
+    assert second.queued is False
+
+
+def test_kernel_rejects_scheduler_returning_non_runnable_task():
+    class _BrokenScheduler:
+        def __init__(self, bad_task: TaskControlBlock) -> None:
+            self._items = [bad_task]
+
+        def enqueue(self, task: TaskControlBlock) -> None:
+            self._items.append(task)
+
+        def next(self) -> TaskControlBlock | None:
+            return self._items.pop(0) if self._items else None
+
+        def __len__(self) -> int:
+            return len(self._items)
+
+    bad_task = _closed_task(1)
+    kernel = Kernel(runtime=object(), scheduler=_BrokenScheduler(bad_task))
+    with pytest.raises(RuntimeError, match="not RUNNABLE"):
+        kernel.run_until_idle()

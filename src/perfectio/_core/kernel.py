@@ -42,7 +42,24 @@ class Kernel:
                                 parent_id=parent_id)
         self.tasks[task.id] = task
         task.transition(TaskState.RUNNABLE)
+        self._enqueue(task)
+        return task
+
+    def _enqueue(self, task: TaskControlBlock) -> None:
+        if task.state.terminal:
+            raise RuntimeError("cannot enqueue a terminal task")
+        if task.state is not TaskState.RUNNABLE:
+            raise RuntimeError("only RUNNABLE tasks may be enqueued")
+        if task.queued:
+            raise RuntimeError("task is already present in the ready queue")
+        task.queued = True
         self.scheduler.enqueue(task)
+
+    def _next_runnable(self) -> TaskControlBlock | None:
+        task = self.scheduler.next()
+        if task is not None:
+            # Clear before stepping so a trap can re-enqueue this task.
+            task.queued = False
         return task
 
     def run_until_idle(self, *, max_steps: int | None = None) -> Idle:
@@ -58,7 +75,7 @@ class Kernel:
             if max_steps is not None:
                 batch_size = min(batch_size, max_steps)
             for _ in range(batch_size):
-                task = self.scheduler.next()
+                task = self._next_runnable()
                 if task is None:
                     break
                 self._step(task)
@@ -90,7 +107,7 @@ class Kernel:
                 return
             if is_checkpoint_trap(yielded):
                 task.transition(TaskState.RUNNABLE)
-                self.scheduler.enqueue(task)
+                self._enqueue(task)
                 return
             kind = type(yielded).__name__
             error = TypeError(
@@ -100,7 +117,7 @@ class Kernel:
             )
             task.throw_exception = error
             task.transition(TaskState.RUNNABLE)
-            self.scheduler.enqueue(task)
+            self._enqueue(task)
         finally:
             task.context.run(_current_task.reset, task_token)
             task.context.run(_current_runtime.reset, runtime_token)
