@@ -2,7 +2,8 @@
 # Architecture and Design Specification
 
 **Status:** Draft  
-**Version:** 0.2  
+**Version:** 0.3  
+**Aligned with:** CEP-003 0.6.1  
 **Project:** PerfectIO  
 **Package:** `perfectio`  
 **Language:** Python  
@@ -11,6 +12,24 @@
 **Reference implementation:** Pure Python  
 **Native optimization:** Optional Cython, with other native approaches evaluated when justified  
 **Architecture:** Independent structured-concurrency runtime, kernel, scheduler, and I/O-driver system
+
+---
+
+## Changes from 0.2
+
+This revision reconciles the architecture overview with CEP-003 0.6.1, as §22 requires when a detailed CEP changes. Section numbering is unchanged.
+
+| Area | Change |
+|---|---|
+| Layer diagram and ownership (§4) | Waits, wakers and timers move from the scheduler layer into the kernel. The scheduler is narrowed to ready queue plus policy. The inbox and the three driver forms are shown. |
+| Execution modes (§5.2) | Native, hosted-owned and hosted-embedded modes are named, with a pointer to CEP-003 §7.1. |
+| Kernel operations (§6.3) | Replaced the open-ended operation list with the three traps defined in CEP-003 §8.3. |
+| Scheduler (§9) | Eligibility checks are kernel-owned. Batching and step budget are described. |
+| Waits and wakeups (§10) | Registration lifecycle matches CEP-003 §11.2 (`ABORTED`; timeouts are not a registration outcome). Added the abort contract, generations, the lost-wakeup rule and the single-owner-thread rule. |
+| Timers (§10.5) | Timers are kernel-owned, use a heap with lazy deletion, and read time through an injectable clock. |
+| Testing (§18) | New §18.8 lists the determinism facilities from CEP-003 §23.1. |
+| Roadmap (§20) | Phase order now matches CEP-003 §24, which the implementation notes already follow. |
+| Decisions and open questions (§23, §24) | Questions resolved in CEP-003 0.6 are recorded as decisions. |
 
 ---
 
@@ -180,47 +199,41 @@ PerfectIO is organized into distinct architectural layers with explicit ownershi
               +---------------+---------------+
               |               |               |
            Runtime         Diagnostics      Configuration
-           Context          and Events
-              |
-              v
+           Context        and Instruments  (options, clock, mode)
+              |               |               |
+              +---------------+---------------+
+                              |
                   INDEPENDENT PERFECTIO KERNEL
                               |
-       +----------------------+----------------------+
-       |                      |                      |
-  Task Management       Coroutine Execution     Operation
-  and TCBs              and State Transitions   Dispatcher
-       |                      |                      |
-       +----------------------+----------------------+
+     +------------+-----------+-----------+--------------+
+     |            |           |           |              |
+  Task/TCB      Trap       Wait regs    Timers      Cancellation
+  manager    dispatcher    + wakers     (heap)        delivery
+     |            |           |           |              |
+     +------------+-----------+-----------+--------------+
                               |
                     KERNEL / SCHEDULER CONTRACT
                               |
                     INDEPENDENT SCHEDULER
+                  (ready queue + policy only)
                               |
-       +----------------------+----------------------+
-       |                      |                      |
-   Runnable Queues        Wait Queues           Timers
-       |                      |                      |
-       +----------------------+----------------------+
-                              |
-                     WAKEUP COORDINATION
+                      INBOX + DRIVER WAKEUP
                               |
                        I/O DRIVER INTERFACE
                               |
-              +---------------+---------------+
-              |                               |
-        Native I/O Drivers              Compatibility
-              |                         Integrations
-              |                               |
-              |                         asyncio adapters
-              |                               |
-              |                             uvloop
-              |                               |
-              +---------------+---------------+
-                              |
-                       OPERATING SYSTEM
+        +---------------------+----------------------+
+        |                     |                      |
+   Native driver       Host-driven driver      Test (fake) driver
+  (selectors, ...)    (asyncio / uvloop loop)   (no real I/O)
+        |                     |
+        +----------+----------+
+                   |
+            OPERATING SYSTEM
 ```
 
-This diagram represents logical responsibilities. It does not require every component to be implemented as a separate package or object in the first release.
+This diagram represents logical responsibilities. It does not require every component to be implemented as a separate package or object in the first release. It matches the diagram in CEP-003 §6.
+
+Waits, wakers and timers belong to the kernel, not the scheduler. The scheduler only holds runnable tasks and decides their order. The inbox is the only way other threads and host loops reach the kernel (§10.3).
 
 ## 4.1 Architectural boundaries
 
@@ -246,13 +259,16 @@ These boundaries must remain independent even if their initial implementations s
 |---|---|---|
 | Public API | User-facing semantics and abstractions | Scheduler implementation |
 | Runtime | Runtime lifecycle, composition and configuration | External task execution |
-| Kernel | Task execution, operation dispatch and lifecycle | OS-specific polling policy |
-| Scheduler | Runnable-task selection and scheduling policy | Public cancellation semantics |
-| Wait/wakeup subsystem | Suspension registrations and notification | Coroutine execution |
-| Timer subsystem | Deadline registration and expiration | Public timeout policy |
+| Kernel | Task execution, traps, TCBs, task lifecycle, cancellation delivery, shutdown | OS-specific polling policy |
+| Wait/wakeup subsystem (in kernel) | Wait registrations, wakers, generations, abort calls | Coroutine execution outside kernel steps |
+| Timer subsystem (in kernel) | Deadline registration, expiry and cleanup | Public timeout policy |
+| Scheduler | Ready queue, selection policy, step batching | Waits, timers, cancellation semantics, task outcomes, `queued` flags |
 | Cancellation subsystem | Scope ownership and cancellation state | Scheduler policy |
-| I/O drivers | External event integration and readiness | PerfectIO task scheduling |
+| I/O drivers | Readiness registration, polling or host integration, driver wakeup | PerfectIO task scheduling or execution |
+| Host loop (hosted modes) | Calling into the kernel, supplying readiness and timer wakeups | PerfectIO tasks |
 | Compatibility adapters | Translation between external interfaces | PerfectIO task ownership |
+
+CEP-003 §6.2 is the normative version of this table.
 
 ---
 
@@ -306,6 +322,17 @@ await perfectio.run_async(main)
 The standalone entry point creates and owns the runtime lifecycle it starts.
 
 The embedded entry point allows PerfectIO to operate within an existing asynchronous host application while retaining ownership of its own tasks and scheduler.
+
+These entry points map to the execution modes defined in CEP-003 §7.1:
+
+| Mode | Entry point | Who drives the kernel |
+|---|---|---|
+| Native | `perfectio.run(main)` | PerfectIO's own loop on the calling thread |
+| Hosted, owned loop | `perfectio.run(main, host="asyncio", loop_factory=...)` | A host loop that PerfectIO creates and closes |
+| Hosted, embedded | `await perfectio.run_async(main)` | The caller's running loop, never created or closed by PerfectIO |
+| Helper-thread bridge (deferred) | Used internally by a native runtime | Native loop, plus an asyncio loop in a helper thread |
+
+Public semantics and kernel invariants are identical in every mode. The mode only decides who calls the kernel's `run_until_idle()` step and who supplies I/O and timer wakeups. uvloop is a `loop_factory` choice for a hosted mode, not a mode of its own.
 
 The exact public signatures and configuration options are specified in CEP-004.
 
@@ -405,21 +432,19 @@ The exact coroutine-stepping and kernel-operation contract belongs to CEP-003.
 
 ## 6.3 Kernel operations
 
-PerfectIO should define a private internal operation protocol.
+PerfectIO defines a private internal operation protocol made of exactly three traps (CEP-003 §8.3):
 
-Conceptual operation categories include:
+| Trap | Purpose |
+|---|---|
+| `checkpoint` | Yield to the scheduler, and deliver cancellation if deliverable. A preallocated singleton, so a bare checkpoint allocates nothing. |
+| `wait(abort_fn)` | Suspend the current task until it is rescheduled. Every wait supplies an abort function (§10.3). |
+| `reschedule(task, outcome)` | Make a `WAITING` task runnable with a value or an exception. Idempotent, and a no-op for stale registrations. |
 
-- Checkpoint.
-- Suspend.
-- Wait.
-- Sleep.
-- I/O readiness wait.
-- Cancellation checkpoint.
-- Task completion.
+Everything else is library code built on these three. For example, `sleep()` registers a timer whose callback calls `reschedule`, then calls `wait` with an abort function that removes the timer. Lock waits and I/O readiness waits follow the same pattern.
 
-These operations are internal mechanisms. They are not necessarily public Python classes or a requirement to reproduce Curio's trap protocol.
+Adding a trap requires a CEP-003 amendment and a demonstrated need that library code cannot meet.
 
-The protocol must define how operations are yielded, validated, interpreted, completed, cancelled, and removed.
+A coroutine that yields anything other than a kernel trap (for example an asyncio Future) is rejected with an actionable `TypeError` raised at its await site (CEP-003 §8.4). Foreign awaitables go through explicit adapters (§14.3).
 
 ## 6.4 Kernel invariants
 
@@ -622,16 +647,15 @@ It is responsible for selecting runnable tasks and implementing scheduling polic
 
 The scheduler manages:
 
-- Runnable-task eligibility.
 - Ready queues.
 - Task selection.
 - Scheduling policy.
-- Cooperative scheduling.
-- Scheduling checkpoints.
-- Runnable notifications.
+- Step batching.
 - Scheduler lifecycle.
 
-The kernel remains the authoritative owner of task execution and lifecycle transitions.
+The kernel remains the authoritative owner of task execution and lifecycle transitions. The kernel also enforces runnable-task eligibility: only `RUNNABLE`, non-terminal, not-already-queued tasks are handed to the scheduler, and the kernel owns the `queued` flag. This keeps custom scheduler policies free of lifecycle logic (CEP-003 §10.2).
+
+The scheduler never executes tasks, and never touches waits, timers, cancellation state or task outcomes.
 
 ## 9.2 Initial scheduler model
 
@@ -646,6 +670,12 @@ The initial scheduler will be:
 - Integrated with an independent timer abstraction.
 
 FIFO is an initial implementation policy, not a public guarantee that every task receives equal execution time.
+
+Execution proceeds in **batches** (CEP-003 §10.3). Each kernel iteration runs the tasks that were runnable when the iteration started. Tasks made runnable during a batch run in the next batch. This bounds the delay before I/O and timers are polled, even when tasks reschedule themselves in a tight loop. It also gives seeded schedule perturbation (§18.8) a well-defined unit to shuffle.
+
+An optional **step budget** caps how many steps one `run_until_idle()` call performs. Hosted modes require it, so the kernel cannot monopolize the host loop.
+
+A second, throwaway scheduler policy is used only to test the kernel/scheduler contract. It is not a public feature.
 
 ## 9.3 Scheduling fairness
 
@@ -698,33 +728,26 @@ Potential wait sources include:
 - I/O readiness.
 - External completion.
 
-The initial kernel should define a clear policy for active primary wait registrations per task.
-
-More complex wait-any and wait-all behavior should be designed separately.
+A task has at most one active primary wait registration. Wait-any and wait-all are composed above the kernel (for example through task groups) rather than built into it.
 
 ## 10.2 Wait lifecycle
 
-A wait registration follows a controlled lifecycle:
+A wait registration follows a controlled lifecycle (CEP-003 §11.2):
 
 ```text
-CREATED
-   |
-   v
-REGISTERED
-   |
-   +-------> NOTIFIED
-   |
-   +-------> CANCELLED
-   |
-   +-------> TIMED_OUT
-   |
-   +-------> FAILED
-   |
-   v
-REMOVED
+CREATED -> REGISTERED -+-> NOTIFIED   (reschedule with a value)
+                       +-> ABORTED    (abort function returned SUCCEEDED)
+                       +-> FAILED     (reschedule with an exception)
+                       |
+                       v
+                    CONSUMED
 ```
 
 Only one terminal outcome may consume a registration.
+
+Each registration records the task's **generation** when it is created. A waker holding an older generation is stale, and calling it does nothing. This makes duplicate and late wakeups safe by construction.
+
+Timeouts are not a registration outcome. A timer expiry notifies the owning cancellation scope, which requests cancellation (CEP-002). The resulting abort then follows the normal path.
 
 ## 10.3 Wakeups and wakers
 
@@ -743,15 +766,34 @@ Wakeup behavior must be:
 
 The kernel processes wakeup notifications and makes eligible tasks runnable. The scheduler selects when they execute.
 
+**Abort contract.** Every `wait()` supplies an abort function, which the kernel calls at most once when cancellation must interrupt the wait (CEP-003 §11.3):
+
+- `Abort.SUCCEEDED`: the operation has removed its own registration and released its resources (dequeued a waiter, cancelled a timer, removed an I/O interest). The task resumes with the cancellation exception.
+- `Abort.FAILED`: the operation cannot be interrupted right now. The task stays `WAITING`, and the operation remains responsible for eventually calling `reschedule`. Cancellation stays pending and is delivered at the next deliverable point.
+
+Abort functions run inside kernel code. They must be short, and must not block, yield or raise.
+
+**Single-owner-thread rule.** Each kernel instance is owned by exactly one thread (CEP-003 §11.7):
+
+1. Only the owner thread touches kernel, scheduler, timer and TCB state.
+2. Other threads and host loops only append to the kernel's thread-safe **inbox**, then call the driver's thread-safe `wakeup()`.
+3. The kernel drains the inbox at the start of every `run_until_idle()`.
+
+Calling other kernel APIs from a non-owner thread raises `RuntimeError`. This one rule covers thread offload, external completions and asyncio interop. It also keeps subinterpreter and free-threaded execution possible, with parallelism coming from multiple kernels rather than a shared one.
+
 ## 10.4 Lost-wakeup prevention
 
 The implementation must prevent races between checking a condition, registering a waiter, and receiving a notification.
 
-Wait registration and condition checking must follow a safe protocol.
+In a single-threaded cooperative kernel, that race can only happen if a checkpoint falls between the condition check and the registration. The rule for primitives is therefore: **check the condition and register the waiter with no intervening yield.**
+
+Cross-thread and host-loop notifications arrive through the inbox, which is drained between steps, so they cannot interleave inside a step.
 
 ## 10.5 Timers
 
-The timer subsystem is independent of asyncio's timer APIs.
+The timer subsystem is owned by the kernel and is independent of asyncio's timer APIs in every execution mode. In hosted modes, the kernel reports its `next_deadline` and the host arranges a wakeup.
+
+Timers read time through an injectable clock (CEP-003 §12.5). Production uses a monotonic clock. Tests use a mock clock with manual advance, and auto-jump to the next deadline when all tasks are blocked (§18.8).
 
 It must support:
 
@@ -763,7 +805,7 @@ It must support:
 - Cleanup on task completion.
 - Runtime shutdown cleanup.
 
-A heap-based timer queue is a reasonable initial implementation. More complex structures, such as timer wheels, should be evaluated only if benchmarks justify them.
+The initial implementation is a heap-based deadline queue with lazy deletion. More complex structures, such as timer wheels, should be evaluated only if benchmarks justify them.
 
 The timer subsystem provides notifications; cancellation policy remains the responsibility of the cancellation subsystem.
 
@@ -1283,6 +1325,21 @@ Test:
 
 A compatibility integration must not be considered supported simply because basic examples execute successfully.
 
+## 18.8 Determinism facilities
+
+Race and timeout tests must not rely on wall-clock sleeps (CEP-002 §14, CEP-003 §23.1). These facilities ship with the kernel rather than being added later:
+
+| Facility | Purpose |
+|---|---|
+| Mock clock | Manual advance, plus auto-jump to the next deadline when every task is blocked, so timeout tests run instantly and deterministically. |
+| `wait_all_tasks_blocked(cushion=0)` | Returns when every other task is waiting. This is the standard synchronization point for race tests. |
+| Seeded schedule perturbation | With a seed set, batch order is shuffled reproducibly. This enforces that FIFO order is not a public guarantee. |
+| Fake I/O driver | Scripted readiness events with no real sockets. |
+| Instrument hooks | Optional kernel callbacks with zero overhead when none are installed (CEP-003 §23.2). |
+| Pure-Python vs Cython parity | The same suite runs against both implementations, if a Cython build exists. |
+
+The conformance suite is parameterized by execution mode (native, hosted on asyncio, hosted on uvloop), not by engine.
+
 ---
 
 # 19. Benchmarking and Performance Strategy
@@ -1327,143 +1384,98 @@ No performance superiority should be claimed until independently reproducible me
 
 # 20. Development Roadmap
 
-The roadmap follows the architecture and CEP ownership model.
+The roadmap follows the architecture and CEP ownership model. The phase order is normative in CEP-003 §24 and reflects dependencies: everything except real sockets can be tested before a real driver exists. Phase numbers used in the implementation notes and in issue titles refer to this list.
 
-## Phase 1 — Architectural foundation
+## Phase 1 — Semantic and architecture foundations
 
-Finalize:
-
-- CEP-001: Task Model and Structured Concurrency Semantics.
-- CEP-002: Cancellation Scopes and Exception Propagation.
-- CEP-003: Independent Runtime, Kernel, Scheduler and I/O Architecture.
-- CEP-004: Public API and Package Architecture.
-- Semantic Reference Matrix.
-
-Define the kernel, scheduler, I/O-driver, and compatibility contracts.
+- Finalize CEP-001, CEP-002, CEP-003, CEP-004 and the Semantic Reference Matrix.
+- Fix the trap protocol, abort contract, scheduler contract, driver contract and execution-mode taxonomy.
+- Identify Python coroutine-protocol constraints for 3.14 and 3.15.
 
 **Deliverable:** Consistent architecture specifications and executable behavioral tests.
 
-## Phase 2 — Independent kernel and scheduler prototype
+## Phase 2 — Kernel core and walking-skeleton benchmark
 
-Implement:
-
-- Runtime lifecycle.
-- Runtime context.
-- Task control blocks.
-- Kernel-owned coroutine execution.
-- Kernel operation dispatch.
-- Task state transitions.
-- Independent FIFO scheduler.
-- Scheduling checkpoints.
-- Task completion and failure.
+- TCBs, kernel-owned coroutine stepping, the `checkpoint` trap, a FIFO scheduler with batching, task state transitions, `run_until_idle()`, and a minimal native runtime loop.
+- Foreign-yield rejection.
+- Walking-skeleton benchmark against asyncio and uvloop, followed by a Cython go/no-go decision.
 
 **Deliverable:** Minimal independent PerfectIO runtime capable of executing and scheduling its own tasks.
 
-## Phase 3 — Wait, wakeup, timers and cancellation
+## Phase 3 — Waits, timers, determinism and instrumentation
 
-Implement:
+- `wait` and `reschedule` traps, registration lifecycle, abort contract, wakers and generations.
+- Timer heap, injectable clock, mock clock with auto-jump, `sleep`.
+- Inbox and thread-safe wakeup mechanism.
+- Instrument hooks, `wait_all_tasks_blocked`, seeded perturbation, fake driver.
+- Throwaway second scheduler policy and contract tests.
 
-- Wait registrations.
-- Wait queues.
-- Wakers.
-- Idempotent wakeups.
-- Lost-wakeup prevention.
-- Timer management.
-- Cancellation integration.
-- Shutdown cleanup.
+**Deliverable:** Reliable suspension, wakeup and deadline foundations that can be tested deterministically.
 
-**Deliverable:** Reliable suspension, wakeup, deadline, and cancellation foundations.
+## Phase 4 — Cancellation
 
-## Phase 4 — Native I/O-driver foundation
+- `CancelScope` with deadlines and shielding, level-triggered delivery, cancellation-pending recomputation, abort on cancel, and shutdown cancellation.
+- This comes before task groups so cancellation can be tested before groups exist.
 
-Implement:
-
-- I/O-driver protocol.
-- Initial native I/O integration.
-- Readiness registration.
-- External event notification.
-- Driver lifecycle.
-- Resource cleanup.
-
-**Deliverable:** Independent I/O integration without requiring asyncio to own task execution.
+**Deliverable:** Kernel-integrated cancellation delivery.
 
 ## Phase 5 — Structured concurrency and synchronization
 
-Implement:
-
-- Task groups.
-- Startup handshakes.
-- Cancellation scopes.
-- Synchronization primitives.
-- Memory object streams.
-- Exception aggregation.
-- Introspection.
+- `TaskGroup`, `start()` and `TaskStatus`, exception-group aggregation.
+- `Event`, `Lock`, `Semaphore`, and bounded and rendezvous memory streams.
+- Then `Condition`, `CapacityLimiter` and `ResourceGuard`.
+- Introspection and `TaskInfo`.
 
 **Deliverable:** First complete structured-concurrency API.
 
-## Phase 6 — Asyncio compatibility
+## Phase 6 — Native I/O driver
 
-Implement:
+- Driver protocol with self-driven and host-driven forms.
+- Selector-based native driver, readiness waits, driver wakeup and cleanup.
+- Minimal socket streams, plus DNS or file integration only as needed.
 
-- asyncio Future adapters.
-- External awaitable bridging.
-- Existing asyncio driver integration.
-- Embedded host-loop support.
-- Cancellation translation.
-- Compatibility testing.
+**Deliverable:** Independent I/O integration without requiring asyncio to own task execution.
+
+## Phase 7 — Hosted modes and asyncio compatibility
+
+- Hosted stepping from a host loop, `run(host="asyncio")` and `run_async()`.
+- Host-driven driver.
+- `await_future` adapter, cancellation translation and host-ownership guarantees.
+- Conformance suite parameterized by execution mode.
 
 **Deliverable:** Optional interoperability with existing asyncio applications and libraries.
 
-## Phase 7 — uvloop integration and performance baselines
+## Phase 8 — uvloop and performance baselines
 
-Implement and validate:
-
-- Standard asyncio compatibility.
-- uvloop compatibility.
-- Compatibility performance benchmarks.
-- Native I/O benchmarks.
-- Reproducible scheduler baselines.
+- Hosted on uvloop, native-versus-hosted benchmarks, adapter overhead, and reproducible baselines labeled by mode.
 
 **Deliverable:** Documented compatibility and performance characteristics.
 
-## Phase 8 — Native optimization
+## Phase 9 — Threads and the helper-thread bridge
 
-Evaluate:
+- Thread offload (`to_thread`, `from_thread`) built on the inbox and the abort contract.
+- Helper-thread bridge for native mode, if still warranted.
 
-- Kernel operation dispatch.
-- Task control block representation.
-- Queue implementations.
-- Timer structures.
-- Wakeup bookkeeping.
-- Cython optimization.
-- Memory allocation reduction.
+**Deliverable:** Blocking-work integration that preserves the single-owner-thread rule.
+
+## Phase 10 — Native optimization
+
+- Cython for measured hot paths, parity testing against the pure-Python reference, and packaging evaluation.
 
 **Deliverable:** Optional optimized implementation where benchmarks justify it.
 
-## Phase 9 — Advanced runtime research
+## Phase 11 — Advanced runtime research
 
-Investigate:
-
-- Scheduling budgets.
-- Priority scheduling.
-- Multiple scheduler workers.
-- Work stealing.
-- Cross-thread wakeups.
-- Free-threaded CPython.
-- Platform-specific I/O optimization.
+- Step budgets and priority policies, multiple kernel workers, interpreter workers, free-threaded builds, cross-worker cancellation design, and platform-specific I/O.
 
 **Deliverable:** Separate proposals and experimental implementations.
 
-## Phase 10 — Ecosystem integrations
+## Phase 12 — Ecosystem integrations
 
-Investigate integrations with:
+- AnyIO backend adapter as a conformance target.
+- Integrations with Celery and other infrastructure libraries and web frameworks.
 
-- Celery.
-- Other Python infrastructure libraries.
-- Web frameworks.
-- Existing asynchronous applications.
-
-Celery is the first major planned integration, not a core dependency or architectural driver.
+Celery is the first major planned integration, not a core dependency or architectural driver. It is an execution-pool or task-library integration, not a kernel concern.
 
 **Deliverable:** Integration examples and separately maintained compatibility components where appropriate.
 
@@ -1534,14 +1546,17 @@ The architecture document must not independently redefine behavior already gover
 | Scheduler | Independent PerfectIO scheduler |
 | Kernel architecture | Curio-inspired separation of coroutine operations, kernel, and drivers |
 | Scheduler architecture | Tokio-inspired task, queue, wakeup and timer concepts |
-| Initial scheduler | Single-threaded cooperative scheduler |
+| Initial scheduler | Single-threaded cooperative scheduler; FIFO reference policy with batching |
+| Kernel operation protocol | Three traps: `checkpoint`, `wait(abort_fn)`, `reschedule(task, outcome)` |
 | Task representation | Kernel-managed TCBs |
 | Task ownership | Structured and lexical |
-| Cancellation | Scope-based, cooperative |
-| Deadlines | Monotonic and scope-aware |
-| Wait coordination | Explicit wait registrations and wait queues |
-| Wakeups | Idempotent notification and waker contract |
-| Timers | Independent timer abstraction |
+| Cancellation | Scope-based, cooperative, level-triggered delivery |
+| Deadlines | Monotonic, injectable clock, scope-aware |
+| Wait coordination | One primary wait registration per task, with an abort contract |
+| Wakeups | Idempotent, generation-checked notification |
+| Timers | Kernel-owned heap with lazy deletion |
+| Thread model | One owner thread per kernel; other threads use the inbox |
+| First native driver | `selectors.DefaultSelector` |
 | Synchronization | Kernel-level wait and wakeup mechanisms |
 | Native I/O | Primary architectural direction |
 | asyncio | Optional compatibility integration |
@@ -1549,7 +1564,7 @@ The architecture document must not independently redefine behavior already gover
 | Runtime context | ContextVar-based |
 | Reference implementation | Pure Python |
 | Native optimization | Optional Cython or other measured native approaches |
-| Multithreaded scheduling | Deferred research |
+| Multithreaded scheduling | Deferred research; parallelism via multiple kernels, not a shared multithreaded kernel |
 | Actors | Future higher-level abstraction |
 | Celery | First major external integration, not a core dependency |
 | Python support | Python 3.14+ initially |
@@ -1558,23 +1573,31 @@ The architecture document must not independently redefine behavior already gover
 
 # 24. Open Design Questions
 
+CEP-003 0.6 resolved several questions listed in earlier revisions of this document:
+
+| Question | Resolution |
+|---|---|
+| Smallest kernel-operation protocol | Three traps (§6.3, CEP-003 §8.3) |
+| Representation of kernel operations | Small objects or tagged tuples; `checkpoint` is a singleton |
+| First native I/O driver | `selectors.DefaultSelector` (CEP-003 §16.5) |
+| One primary wait registration per task | Yes; wait-any is composed above the kernel (§10.1) |
+| Initial timer structure | Heap with lazy deletion (§10.5) |
+| Cross-thread waker contract | Single-owner-thread rule with inbox (§10.3) |
+| Zero-buffer streams in the first release | Yes, as the default (CEP-003 §15.7) |
+| When Cython work begins | After the Phase 2 benchmark (§20) |
+| Multiple scheduler workers | Parallelism via multiple kernels, not a multithreaded kernel; a separate proposal when Phase 11 begins |
+
 The following questions remain subject to focused design and implementation evidence:
 
-1. What is the smallest efficient kernel-operation protocol for Python coroutine execution?
-2. What is the most maintainable representation for internal kernel operations?
-3. Which native I/O-driver implementation should be the first supported implementation?
-4. What fairness guarantees should the scheduler expose publicly?
-5. Should the initial scheduler support only one active primary wait registration per task?
-6. Which timer data structure provides the best initial balance of simplicity and performance?
-7. What is the precise cross-thread waker notification contract?
-8. What level of asyncio compatibility should be included in the first stable release?
-9. Which public runtime configuration options should be exposed?
-10. What is the final compatibility boundary for external awaitables?
-11. Which stream semantics should be mandatory for the first stable release?
-12. Which synchronization primitives should be included in the first stable release?
-13. When should Cython optimization begin?
-14. What additional architecture is required before introducing multiple scheduler workers?
-15. What is the minimum thread-safety contract for free-threaded CPython?
+1. What fairness guarantees should the scheduler expose publicly?
+2. What level of asyncio compatibility should be included in the first stable release?
+3. Which public runtime configuration options should be exposed?
+4. What is the final compatibility boundary for external awaitables?
+5. Which stream semantics, beyond the zero-buffer default, should be mandatory for the first stable release?
+6. Which synchronization primitives should be included in the first stable release?
+7. What is the minimum thread-safety contract for free-threaded CPython?
+
+CEP-003 §25.2 holds the full list of open kernel-level questions.
 
 These questions should not weaken the fundamental decision that PerfectIO owns its kernel and scheduler from the beginning.
 
