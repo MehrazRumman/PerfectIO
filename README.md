@@ -4,7 +4,7 @@
 
 It pairs a familiar **Trio / AnyIO-style structured-concurrency API** with an independently designed **kernel, scheduler, and I/O-driver architecture** inspired by Curio and Tokio. Rather than wrapping `asyncio`, PerfectIO owns its task lifecycle, coroutine stepping, scheduling, cancellation delivery, and I/O integration—while offering explicit compatibility with `asyncio` and `uvloop` as integration options.
 
-> **Status:** Early Pre-Alpha (**Phase 2 walking skeleton**). Not yet a full structured-concurrency release.
+> **Status:** Early Pre-Alpha (**Phase 2 complete; Phase 3 in progress**). Not yet a full structured-concurrency release.
 
 ---
 
@@ -24,9 +24,9 @@ It pairs a familiar **Trio / AnyIO-style structured-concurrency API** with an in
       │
   Runtime             Lifecycle, Runtime Context, Diagnostics, Configuration
       │
-  Kernel              Task Control Blocks (TCBs), Coroutine Stepping, Trap Dispatch
+  Kernel              TCBs, Coroutine Stepping, Trap Dispatch, Waits & Wakeups
       │
-  Scheduler           Runnable Queues, Wait Queues, Timers, Wakeup Coordination
+  Scheduler           Runnable Queues & Scheduling Policies
       │
   I/O Drivers         Native OS I/O Drivers  |  Optional asyncio / uvloop Adapters
 ```
@@ -35,7 +35,7 @@ See [High-level-architectural-design.md](High-level-architectural-design.md) for
 
 ---
 
-## Quick Start (Phase 2 Prototype)
+## Quick Start (Current Prototype)
 
 Requires **Python 3.14+**.
 
@@ -55,8 +55,8 @@ assert run(main()) == 42
 
 ### What works today vs. what's next
 
-- **Implemented (Phase 2):** `Runtime` & `run()`, `Kernel` with `TaskControlBlock` lifecycle states, `FIFOReadyQueue` scheduler, per-task `contextvars.Context`, `checkpoint()` trap, and `CancelScope` state model.
-- **Upcoming (Phase 3+):** `wait` / `reschedule` traps, timers & deadlines, kernel-integrated cancellation delivery, native I/O drivers, `TaskGroup`, synchronization primitives, streams, and `asyncio` compatibility.
+- **Implemented (Phase 2 & early Phase 3):** `Runtime` & `run()`, `Kernel` with `TaskControlBlock` lifecycle states, `Scheduler` protocol + `FIFOReadyQueue`, per-task `contextvars.Context`, `checkpoint()` / `wait()` / `reschedule()` traps, `WaitRegistration` + weakref `Waker`, and `CancelScope` state model.
+- **Upcoming (Phase 3+):** timers & deadlines, cross-thread inbox, deterministic clock & testing helpers, kernel-integrated cancellation delivery, native I/O drivers, `TaskGroup`, synchronization primitives, streams, and `asyncio` compatibility.
 
 ---
 
@@ -93,7 +93,7 @@ tox run -e lint,py314,py315
 | [2.Cancellation_Scopes_and_Exception_Propagation.md](2.Cancellation_Scopes_and_Exception_Propagation.md) | CEP-002: `CancelScope`, deadlines, shielding, and `ExceptionGroup` |
 | [3.Runtime_Context_and_Kernel_Architecture.md](3.Runtime_Context_and_Kernel_Architecture.md) | CEP-003: Runtime context, kernel, scheduler, and I/O architecture |
 | [4.PerfectIO_Public_API_and_Package_Architecture.md](4.PerfectIO_Public_API_and_Package_Architecture.md) | CEP-004: Public API and package layout |
-| [docs/phase-2-scope.md](docs/phase-2-scope.md) | Current Phase 2 scope and deferred items |
+| [docs/phase-2-scope.md](docs/phase-2-scope.md) | Phase 2 scope and deferred items |
 | [docs/implementation-notes.md](docs/implementation-notes.md) | Draft coverage and integration notes |
 
 ---
