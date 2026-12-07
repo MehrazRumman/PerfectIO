@@ -5,11 +5,12 @@ build-backend = "hatchling.build"
 
 [project]
 name = "perfectio"
-version = "0.0.1.dev0"
+version = "0.0.1a1"
 description = "Structured concurrency for modern Python"
 readme = "README.md"
 requires-python = ">=3.14"
-license = { text = "AGPL-3.0-only" }
+license = "AGPL-3.0-only"
+license-files = ["LICENSE"]
 authors = [
     { name = "Asif Saif Uddin" },
 ]
@@ -19,11 +20,13 @@ keywords = [
     "asyncio",
     "concurrency",
     "coroutines",
+    "curio",
     "runtime",
     "scheduler",
     "structured-concurrency",
     "trio",
 ]
+
 classifiers = [
     "Development Status :: 2 - Pre-Alpha",
     "Framework :: AsyncIO",
@@ -44,13 +47,22 @@ test = [
     "pytest>=9.2",
     "pytest-cov>=6",
 ]
+dev = [
+    "pytest>=9.2",
+    "pytest-cov>=6",
+    "memray",
+]
+release = [
+    "build",
+    "twine",
+]
 
 
 [project.urls]
-Homepage = "https://github.com/auvipy/perfectio"
-Repository = "https://github.com/auvipy/perfectio"
-Issues = "https://github.com/auvipy/perfectio/issues"
-Changelog = "https://github.com/auvipy/perfectio/blob/main/CHANGELOG.md"
+Homepage = "https://github.com/auvipy/PerfectIO"
+Repository = "https://github.com/auvipy/PerfectIO"
+Issues = "https://github.com/auvipy/PerfectIO/issues"
+Changelog = "https://github.com/auvipy/PerfectIO/blob/main/CHANGELOG.md"
 
 
 [tool.hatch.build.targets.wheel]
