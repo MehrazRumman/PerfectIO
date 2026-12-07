@@ -1,7 +1,10 @@
+from contextvars import ContextVar
+
 import pytest
 from perfectio import Runtime, TaskState, checkpoint, run
 from perfectio._core.context import current_task_tcb, current_runtime
 from perfectio._core.kernel import Kernel
+from perfectio._scheduler import FIFOReadyQueue
 
 @pytest.mark.parametrize("count", [0, 1, 3, 20])
 def test_run_returns_root_result_after_checkpoints(count):
@@ -73,3 +76,72 @@ def test_kernel_run_is_not_reentrant():
     with pytest.raises(RuntimeError, match="not re-entrant"):
         runtime.kernel.run_until_idle()
     pending.close()
+
+
+def test_finished_and_failed_tasks_removed_from_kernel_tasks():
+    kernel = Kernel(runtime=object(), scheduler=FIFOReadyQueue())
+
+    async def succeed():
+        return 42
+
+    async def fail():
+        raise ValueError("boom")
+
+    ok = kernel._spawn(succeed())
+    bad = kernel._spawn(fail())
+    assert set(kernel.tasks) == {ok.id, bad.id}
+
+    kernel.run_until_idle()
+    assert ok.state is TaskState.SUCCEEDED
+    assert bad.state is TaskState.FAILED
+    assert kernel.tasks == {}
+    assert current_task_tcb() is None
+    assert current_runtime() is None
+
+
+def test_task_can_catch_thrown_exception_and_continue():
+    kernel = Kernel(runtime=object(), scheduler=FIFOReadyQueue())
+    caught = []
+
+    async def recover():
+        try:
+            await checkpoint()
+        except RuntimeError as exc:
+            caught.append(str(exc))
+            await checkpoint()
+            return "recovered"
+
+    task = kernel._spawn(recover())
+    kernel.run_until_idle()  # runs to first checkpoint
+    task.throw_exception = RuntimeError("injected")
+    kernel.run_until_idle()  # throws into coroutine, catches, hits second checkpoint
+    assert task.throw_exception is None
+    assert task.state is TaskState.RUNNABLE
+
+    kernel.run_until_idle()
+    assert task.state is TaskState.SUCCEEDED
+    assert task.result == "recovered"
+    assert caught == ["injected"]
+
+
+def test_task_started_and_context_persists_across_steps():
+    local_var: ContextVar[str] = ContextVar("local_var", default="unset")
+    kernel = Kernel(runtime=object(), scheduler=FIFOReadyQueue())
+    seen = []
+
+    async def worker():
+        local_var.set("step-1")
+        await checkpoint()
+        seen.append(local_var.get())
+
+    task = kernel._spawn(worker())
+    assert task.started is False
+
+    kernel.run_until_idle()
+    assert task.started is True
+    assert task.state is TaskState.RUNNABLE
+
+    kernel.run_until_idle()
+    assert task.state is TaskState.SUCCEEDED
+    assert seen == ["step-1"]
+    assert local_var.get() == "unset"
