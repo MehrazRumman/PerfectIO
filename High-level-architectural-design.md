@@ -17,19 +17,19 @@
 
 ## Changes from 0.2
 
-This revision reconciles the architecture overview with CEP-003 0.6.1, as §22 requires when a detailed CEP changes. Section numbering is unchanged.
+This revision reconciles the architecture overview with CEP-003 0.6.1, as section 22 requires when a detailed CEP changes. Section numbering is unchanged.
 
 | Area | Change |
 |---|---|
-| Layer diagram and ownership (§4) | Waits, wakers and timers move from the scheduler layer into the kernel. The scheduler is narrowed to ready queue plus policy. The inbox and the three driver forms are shown. |
-| Execution modes (§5.2) | Native, hosted-owned and hosted-embedded modes are named, with a pointer to CEP-003 §7.1. |
-| Kernel operations (§6.3) | Replaced the open-ended operation list with the three traps defined in CEP-003 §8.3. |
-| Scheduler (§9) | Eligibility checks are kernel-owned. Batching and step budget are described. |
-| Waits and wakeups (§10) | Registration lifecycle matches CEP-003 §11.2 (`ABORTED`; timeouts are not a registration outcome). Added the abort contract, generations, the lost-wakeup rule and the single-owner-thread rule. |
-| Timers (§10.5) | Timers are kernel-owned, use a heap with lazy deletion, and read time through an injectable clock. |
-| Testing (§18) | New §18.8 lists the determinism facilities from CEP-003 §23.1. |
-| Roadmap (§20) | Phase order now matches CEP-003 §24, which the implementation notes already follow. |
-| Decisions and open questions (§23, §24) | Questions resolved in CEP-003 0.6 are recorded as decisions. |
+| Layer diagram and ownership (section 4) | Waits, wakers and timers move from the scheduler layer into the kernel. The scheduler is narrowed to ready queue plus policy. The inbox and the three driver forms are shown. |
+| Execution modes (section 5.2) | Native, hosted-owned and hosted-embedded modes are named, with a pointer to CEP-003 section 7.1. |
+| Kernel operations (section 6.3) | Replaced the open-ended operation list with the three traps defined in CEP-003 section 8.3. |
+| Scheduler (section 9) | Eligibility checks are kernel-owned. Batching and step budget are described. |
+| Waits and wakeups (section 10) | Registration lifecycle matches CEP-003 section 11.2 (`ABORTED`; timeouts are not a registration outcome). Added the abort contract, generations, the lost-wakeup rule and the single-owner-thread rule. |
+| Timers (section 10.5) | Timers are kernel-owned, use a heap with lazy deletion, and read time through an injectable clock. |
+| Testing (section 18) | New section 18.8 lists the determinism facilities from CEP-003 section 23.1. |
+| Roadmap (section 20) | Phase order now matches CEP-003 section 24, which the implementation notes already follow. |
+| Decisions and open questions (sections 23 and 24) | Questions resolved in CEP-003 0.6 are recorded as decisions. |
 
 ---
 
@@ -231,9 +231,9 @@ PerfectIO is organized into distinct architectural layers with explicit ownershi
             OPERATING SYSTEM
 ```
 
-This diagram represents logical responsibilities. It does not require every component to be implemented as a separate package or object in the first release. It matches the diagram in CEP-003 §6.
+This diagram represents logical responsibilities. It does not require every component to be implemented as a separate package or object in the first release. It matches the diagram in CEP-003 section 6.
 
-Waits, wakers and timers belong to the kernel, not the scheduler. The scheduler only holds runnable tasks and decides their order. The inbox is the only way other threads and host loops reach the kernel (§10.3).
+Waits, wakers and timers belong to the kernel, not the scheduler. The scheduler only holds runnable tasks and decides their order. The inbox is the only way other threads and host loops reach the kernel (section 10.3).
 
 ## 4.1 Architectural boundaries
 
@@ -268,7 +268,7 @@ These boundaries must remain independent even if their initial implementations s
 | Host loop (hosted modes) | Calling into the kernel, supplying readiness and timer wakeups | PerfectIO tasks |
 | Compatibility adapters | Translation between external interfaces | PerfectIO task ownership |
 
-CEP-003 §6.2 is the normative version of this table.
+CEP-003 section 6.2 is the normative version of this table.
 
 ---
 
@@ -323,7 +323,7 @@ The standalone entry point creates and owns the runtime lifecycle it starts.
 
 The embedded entry point allows PerfectIO to operate within an existing asynchronous host application while retaining ownership of its own tasks and scheduler.
 
-These entry points map to the execution modes defined in CEP-003 §7.1:
+These entry points map to the execution modes defined in CEP-003 section 7.1:
 
 | Mode | Entry point | Who drives the kernel |
 |---|---|---|
@@ -432,19 +432,19 @@ The exact coroutine-stepping and kernel-operation contract belongs to CEP-003.
 
 ## 6.3 Kernel operations
 
-PerfectIO defines a private internal operation protocol made of exactly three traps (CEP-003 §8.3):
+PerfectIO defines a private internal operation protocol made of exactly three traps (CEP-003 section 8.3):
 
 | Trap | Purpose |
 |---|---|
 | `checkpoint` | Yield to the scheduler, and deliver cancellation if deliverable. A preallocated singleton, so a bare checkpoint allocates nothing. |
-| `wait(abort_fn)` | Suspend the current task until it is rescheduled. Every wait supplies an abort function (§10.3). |
+| `wait(abort_fn)` | Suspend the current task until it is rescheduled. Every wait supplies an abort function (section 10.3). |
 | `reschedule(task, outcome)` | Make a `WAITING` task runnable with a value or an exception. Idempotent, and a no-op for stale registrations. |
 
 Everything else is library code built on these three. For example, `sleep()` registers a timer whose callback calls `reschedule`, then calls `wait` with an abort function that removes the timer. Lock waits and I/O readiness waits follow the same pattern.
 
 Adding a trap requires a CEP-003 amendment and a demonstrated need that library code cannot meet.
 
-A coroutine that yields anything other than a kernel trap (for example an asyncio Future) is rejected with an actionable `TypeError` raised at its await site (CEP-003 §8.4). Foreign awaitables go through explicit adapters (§14.3).
+A coroutine that yields anything other than a kernel trap (for example an asyncio Future) is rejected with an actionable `TypeError` raised at its await site (CEP-003 section 8.4). Foreign awaitables go through explicit adapters (section 14.3).
 
 ## 6.4 Kernel invariants
 
@@ -653,7 +653,7 @@ The scheduler manages:
 - Step batching.
 - Scheduler lifecycle.
 
-The kernel remains the authoritative owner of task execution and lifecycle transitions. The kernel also enforces runnable-task eligibility: only `RUNNABLE`, non-terminal, not-already-queued tasks are handed to the scheduler, and the kernel owns the `queued` flag. This keeps custom scheduler policies free of lifecycle logic (CEP-003 §10.2).
+The kernel remains the authoritative owner of task execution and lifecycle transitions. The kernel also enforces runnable-task eligibility: only `RUNNABLE`, non-terminal, not-already-queued tasks are handed to the scheduler, and the kernel owns the `queued` flag. This keeps custom scheduler policies free of lifecycle logic (CEP-003 section 10.2).
 
 The scheduler never executes tasks, and never touches waits, timers, cancellation state or task outcomes.
 
@@ -671,7 +671,7 @@ The initial scheduler will be:
 
 FIFO is an initial implementation policy, not a public guarantee that every task receives equal execution time.
 
-Execution proceeds in **batches** (CEP-003 §10.3). Each kernel iteration runs the tasks that were runnable when the iteration started. Tasks made runnable during a batch run in the next batch. This bounds the delay before I/O and timers are polled, even when tasks reschedule themselves in a tight loop. It also gives seeded schedule perturbation (§18.8) a well-defined unit to shuffle.
+Execution proceeds in **batches** (CEP-003 section 10.3). Each kernel iteration runs the tasks that were runnable when the iteration started. Tasks made runnable during a batch run in the next batch. This bounds the delay before I/O and timers are polled, even when tasks reschedule themselves in a tight loop. It also gives seeded schedule perturbation (section 18.8) a well-defined unit to shuffle.
 
 An optional **step budget** caps how many steps one `run_until_idle()` call performs. Hosted modes require it, so the kernel cannot monopolize the host loop.
 
@@ -732,7 +732,7 @@ A task has at most one active primary wait registration. Wait-any and wait-all a
 
 ## 10.2 Wait lifecycle
 
-A wait registration follows a controlled lifecycle (CEP-003 §11.2):
+A wait registration follows a controlled lifecycle (CEP-003 section 11.2):
 
 ```text
 CREATED -> REGISTERED -+-> NOTIFIED   (reschedule with a value)
@@ -766,14 +766,14 @@ Wakeup behavior must be:
 
 The kernel processes wakeup notifications and makes eligible tasks runnable. The scheduler selects when they execute.
 
-**Abort contract.** Every `wait()` supplies an abort function, which the kernel calls at most once when cancellation must interrupt the wait (CEP-003 §11.3):
+**Abort contract.** Every `wait()` supplies an abort function, which the kernel calls at most once when cancellation must interrupt the wait (CEP-003 section 11.3):
 
 - `Abort.SUCCEEDED`: the operation has removed its own registration and released its resources (dequeued a waiter, cancelled a timer, removed an I/O interest). The task resumes with the cancellation exception.
 - `Abort.FAILED`: the operation cannot be interrupted right now. The task stays `WAITING`, and the operation remains responsible for eventually calling `reschedule`. Cancellation stays pending and is delivered at the next deliverable point.
 
 Abort functions run inside kernel code. They must be short, and must not block, yield or raise.
 
-**Single-owner-thread rule.** Each kernel instance is owned by exactly one thread (CEP-003 §11.7):
+**Single-owner-thread rule.** Each kernel instance is owned by exactly one thread (CEP-003 section 11.7):
 
 1. Only the owner thread touches kernel, scheduler, timer and TCB state.
 2. Other threads and host loops only append to the kernel's thread-safe **inbox**, then call the driver's thread-safe `wakeup()`.
@@ -793,7 +793,7 @@ Cross-thread and host-loop notifications arrive through the inbox, which is drai
 
 The timer subsystem is owned by the kernel and is independent of asyncio's timer APIs in every execution mode. In hosted modes, the kernel reports its `next_deadline` and the host arranges a wakeup.
 
-Timers read time through an injectable clock (CEP-003 §12.5). Production uses a monotonic clock. Tests use a mock clock with manual advance, and auto-jump to the next deadline when all tasks are blocked (§18.8).
+Timers read time through an injectable clock (CEP-003 section 12.5). Production uses a monotonic clock. Tests use a mock clock with manual advance, and auto-jump to the next deadline when all tasks are blocked (section 18.8).
 
 It must support:
 
@@ -1327,7 +1327,7 @@ A compatibility integration must not be considered supported simply because basi
 
 ## 18.8 Determinism facilities
 
-Race and timeout tests must not rely on wall-clock sleeps (CEP-002 §14, CEP-003 §23.1). These facilities ship with the kernel rather than being added later:
+Race and timeout tests must not rely on wall-clock sleeps (CEP-002 section 14, CEP-003 section 23.1). These facilities ship with the kernel rather than being added later:
 
 | Facility | Purpose |
 |---|---|
@@ -1335,7 +1335,7 @@ Race and timeout tests must not rely on wall-clock sleeps (CEP-002 §14, CEP-003
 | `wait_all_tasks_blocked(cushion=0)` | Returns when every other task is waiting. This is the standard synchronization point for race tests. |
 | Seeded schedule perturbation | With a seed set, batch order is shuffled reproducibly. This enforces that FIFO order is not a public guarantee. |
 | Fake I/O driver | Scripted readiness events with no real sockets. |
-| Instrument hooks | Optional kernel callbacks with zero overhead when none are installed (CEP-003 §23.2). |
+| Instrument hooks | Optional kernel callbacks with zero overhead when none are installed (CEP-003 section 23.2). |
 | Pure-Python vs Cython parity | The same suite runs against both implementations, if a Cython build exists. |
 
 The conformance suite is parameterized by execution mode (native, hosted on asyncio, hosted on uvloop), not by engine.
@@ -1384,7 +1384,7 @@ No performance superiority should be claimed until independently reproducible me
 
 # 20. Development Roadmap
 
-The roadmap follows the architecture and CEP ownership model. The phase order is normative in CEP-003 §24 and reflects dependencies: everything except real sockets can be tested before a real driver exists. Phase numbers used in the implementation notes and in issue titles refer to this list.
+The roadmap follows the architecture and CEP ownership model. The phase order is normative in CEP-003 section 24 and reflects dependencies: everything except real sockets can be tested before a real driver exists. Phase numbers used in the implementation notes and in issue titles refer to this list.
 
 ## Phase 1 — Semantic and architecture foundations
 
@@ -1577,14 +1577,14 @@ CEP-003 0.6 resolved several questions listed in earlier revisions of this docum
 
 | Question | Resolution |
 |---|---|
-| Smallest kernel-operation protocol | Three traps (§6.3, CEP-003 §8.3) |
+| Smallest kernel-operation protocol | Three traps (section 6.3, CEP-003 section 8.3) |
 | Representation of kernel operations | Small objects or tagged tuples; `checkpoint` is a singleton |
-| First native I/O driver | `selectors.DefaultSelector` (CEP-003 §16.5) |
-| One primary wait registration per task | Yes; wait-any is composed above the kernel (§10.1) |
-| Initial timer structure | Heap with lazy deletion (§10.5) |
-| Cross-thread waker contract | Single-owner-thread rule with inbox (§10.3) |
-| Zero-buffer streams in the first release | Yes, as the default (CEP-003 §15.7) |
-| When Cython work begins | After the Phase 2 benchmark (§20) |
+| First native I/O driver | `selectors.DefaultSelector` (CEP-003 section 16.5) |
+| One primary wait registration per task | Yes; wait-any is composed above the kernel (section 10.1) |
+| Initial timer structure | Heap with lazy deletion (section 10.5) |
+| Cross-thread waker contract | Single-owner-thread rule with inbox (section 10.3) |
+| Zero-buffer streams in the first release | Yes, as the default (CEP-003 section 15.7) |
+| When Cython work begins | After the Phase 2 benchmark (section 20) |
 | Multiple scheduler workers | Parallelism via multiple kernels, not a multithreaded kernel; a separate proposal when Phase 11 begins |
 
 The following questions remain subject to focused design and implementation evidence:
@@ -1597,7 +1597,7 @@ The following questions remain subject to focused design and implementation evid
 6. Which synchronization primitives should be included in the first stable release?
 7. What is the minimum thread-safety contract for free-threaded CPython?
 
-CEP-003 §25.2 holds the full list of open kernel-level questions.
+CEP-003 section 25.2 holds the full list of open kernel-level questions.
 
 These questions should not weaken the fundamental decision that PerfectIO owns its kernel and scheduler from the beginning.
 
