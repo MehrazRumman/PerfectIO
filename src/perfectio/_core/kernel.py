@@ -8,9 +8,16 @@ from inspect import iscoroutine
 from typing import Any, Coroutine
 
 from perfectio._core.context import _current_runtime, _current_task
+from perfectio._core.outcomes import Outcome
 from perfectio._core.task import TaskControlBlock
 from perfectio._core.task_state import TaskState
-from perfectio._core.traps import is_checkpoint_trap
+from perfectio._core.traps import (
+    is_checkpoint_trap,
+    is_reschedule_trap,
+    is_wait_trap,
+)
+from perfectio._core.waits import AbortFn, WaitRegistration
+from perfectio._core.waker import Waker
 from perfectio._scheduler.protocol import Scheduler
 
 
@@ -84,6 +91,48 @@ class Kernel:
         task.queued = True
         self.scheduler.enqueue(task)
 
+    def reschedule(
+        self,
+        task: TaskControlBlock,
+        outcome: Outcome | None = None,
+        *,
+        generation: int | None = None,
+    ) -> bool:
+        """Idempotently wake a WAITING task with an Outcome.
+
+        Returns True if the active wait registration was consumed and the task
+        became RUNNABLE, or False for non-waiting tasks or stale generations.
+        """
+        if task.state is not TaskState.WAITING:
+            return False
+        reg = task.wait_registration
+        if reg is None:
+            return False
+        # Reject wakers bound to an earlier wait epoch (ABA protection).
+        if generation is not None and reg.generation != generation:
+            return False
+        if reg.generation != task.generation:
+            return False
+
+        resolved = Outcome() if outcome is None else outcome
+        if not reg.consume(resolved):
+            return False
+
+        task.wait_registration = None
+        if resolved.exception is not None:
+            task.throw_exception = resolved.exception
+        else:
+            task.send_value = resolved.value
+        task.transition(TaskState.RUNNABLE)
+        self._enqueue(task)
+        return True
+
+    def create_waker(self, task: TaskControlBlock) -> Waker:
+        """Create a generation-pinned Waker for a currently WAITING task."""
+        if task.state is not TaskState.WAITING or task.wait_registration is None:
+            raise RuntimeError("create_waker() requires a task that is currently WAITING")
+        return Waker(self, task, task.generation)
+
     def _next_runnable(self) -> TaskControlBlock | None:
         """Pop the next task from the scheduler and clear its queued flag."""
         task = self.scheduler.next()
@@ -141,11 +190,39 @@ class Kernel:
             # Record task failure on the TCB rather than crashing the kernel loop.
             self._finish_task(task, exception=exc)
         else:
-            if not is_checkpoint_trap(yielded):
-                # Re-enqueue with throw_exception so TypeError raises at the await site.
-                task.throw_exception = _invalid_yield_error(task, yielded)
+            self._dispatch_trap(task, yielded)
+
+    def _dispatch_trap(self, task: TaskControlBlock, yielded: Any) -> None:
+        """Route a yielded kernel trap or queue an invalid-yield TypeError."""
+        if is_checkpoint_trap(yielded):
             task.transition(TaskState.RUNNABLE)
             self._enqueue(task)
+            return
+        if is_wait_trap(yielded):
+            self._suspend_task(task, yielded.abort_fn)
+            return
+        if is_reschedule_trap(yielded):
+            task.send_value = self.reschedule(
+                yielded.task,
+                yielded.outcome,
+                generation=yielded.generation,
+            )
+            task.transition(TaskState.RUNNABLE)
+            self._enqueue(task)
+            return
+        # Re-enqueue with throw_exception so TypeError raises at the await site.
+        task.throw_exception = _invalid_yield_error(task, yielded)
+        task.transition(TaskState.RUNNABLE)
+        self._enqueue(task)
+
+    def _suspend_task(self, task: TaskControlBlock, abort_fn: AbortFn) -> None:
+        """Transition a running task to WAITING under a fresh wait registration."""
+        task.generation += 1
+        task.wait_registration = WaitRegistration(
+            generation=task.generation,
+            abort_fn=abort_fn,
+        )
+        task.transition(TaskState.WAITING)
 
     def _resume_coroutine(self, task: TaskControlBlock) -> Any:
         """Enter task.context, deliver pending input/error, and reset kernel context."""

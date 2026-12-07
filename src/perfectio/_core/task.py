@@ -11,6 +11,7 @@ from typing import Any, Coroutine
 
 from .exceptions import Cancelled
 from .task_state import TaskState
+from .waits import WaitRegistration
 
 # Prebuilt at import time to avoid allocating 1 dict + 4 sets on every transition() call.
 _EMPTY_TRANSITIONS: frozenset[TaskState] = frozenset()
@@ -28,7 +29,7 @@ _ALLOWED_TRANSITIONS: dict[TaskState, frozenset[TaskState]] = {
 }
 
 
-@dataclass(slots=True, eq=False)
+@dataclass(slots=True, eq=False, weakref_slot=True)
 class TaskControlBlock:
     id: int
     name: str
@@ -47,7 +48,7 @@ class TaskControlBlock:
     group: Any = None
     scope: Any = None
     generation: int = 0
-    wait_registration: Any = None
+    wait_registration: WaitRegistration | None = None
 
     # Terminal outcome
     result: Any = None
