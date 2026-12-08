@@ -3,6 +3,7 @@ from contextvars import copy_context
 import pytest
 
 from perfectio import TaskState, checkpoint
+from perfectio._cancellation.clock import MonotonicClock
 from perfectio._core.kernel import Kernel
 from perfectio._core.task import TaskControlBlock
 from perfectio._scheduler import FIFOReadyQueue, Scheduler
@@ -38,7 +39,9 @@ def test_fifo_implements_scheduler_protocol():
 
 @pytest.mark.parametrize("scheduler_factory", [FIFOReadyQueue, _LIFOScheduler])
 def test_kernel_enforces_duplicate_guard_across_schedulers(scheduler_factory):
-    kernel = Kernel(runtime=object(), scheduler=scheduler_factory())
+    kernel = Kernel(
+        runtime=object(), scheduler=scheduler_factory(), clock=MonotonicClock()
+    )
     task = _closed_task(1)
     task.transition(TaskState.RUNNABLE)
 
@@ -53,7 +56,9 @@ def test_kernel_enforces_duplicate_guard_across_schedulers(scheduler_factory):
 
 @pytest.mark.parametrize("scheduler_factory", [FIFOReadyQueue, _LIFOScheduler])
 def test_kernel_rejects_non_runnable_and_terminal_enqueue(scheduler_factory):
-    kernel = Kernel(runtime=object(), scheduler=scheduler_factory())
+    kernel = Kernel(
+        runtime=object(), scheduler=scheduler_factory(), clock=MonotonicClock()
+    )
 
     created = _closed_task(1)
     with pytest.raises(RuntimeError, match="RUNNABLE"):
@@ -73,7 +78,7 @@ def test_kernel_accepts_custom_scheduler_and_tracks_queued_across_checkpoints():
     scheduler = _LIFOScheduler()
     assert isinstance(scheduler, Scheduler)
 
-    kernel = Kernel(runtime=object(), scheduler=scheduler)
+    kernel = Kernel(runtime=object(), scheduler=scheduler, clock=MonotonicClock())
     assert kernel.scheduler is scheduler  # must not fall back to FIFO when len == 0
 
     order: list[str] = []
@@ -122,6 +127,8 @@ def test_kernel_rejects_scheduler_returning_non_runnable_task():
             return len(self._items)
 
     bad_task = _closed_task(1)
-    kernel = Kernel(runtime=object(), scheduler=_BrokenScheduler(bad_task))
+    kernel = Kernel(
+        runtime=object(), scheduler=_BrokenScheduler(bad_task), clock=MonotonicClock()
+    )
     with pytest.raises(RuntimeError, match="not RUNNABLE"):
         kernel.run_until_idle()

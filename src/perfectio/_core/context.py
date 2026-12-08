@@ -4,6 +4,7 @@ from contextvars import ContextVar
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from .kernel import Kernel
     from .task import TaskControlBlock
 
 _current_task: ContextVar["TaskControlBlock | None"] = ContextVar(
@@ -11,6 +12,9 @@ _current_task: ContextVar["TaskControlBlock | None"] = ContextVar(
 )
 _current_runtime: ContextVar[object | None] = ContextVar(
     "perfectio_current_runtime", default=None
+)
+_current_kernel: ContextVar["Kernel | None"] = ContextVar(
+    "perfectio_current_kernel", default=None
 )
 
 

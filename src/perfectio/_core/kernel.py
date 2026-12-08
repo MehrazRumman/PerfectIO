@@ -7,10 +7,12 @@ from dataclasses import dataclass
 from inspect import iscoroutine
 from typing import Any, Coroutine
 
-from perfectio._core.context import _current_runtime, _current_task
+from perfectio._cancellation.clock import Clock
+from perfectio._core.context import _current_kernel, _current_runtime, _current_task
 from perfectio._core.outcomes import Outcome
 from perfectio._core.task import TaskControlBlock
 from perfectio._core.task_state import TaskState
+from perfectio._core.timers import TimerHeap
 from perfectio._core.traps import (
     is_checkpoint_trap,
     is_reschedule_trap,
@@ -42,11 +44,26 @@ def _invalid_yield_error(task: TaskControlBlock, yielded: object) -> TypeError:
 class Kernel:
     """Owns TCBs, coroutine stepping, trap dispatch, and task outcomes."""
 
-    __slots__ = ("scheduler", "runtime", "tasks", "_next_id", "_running")
+    __slots__ = (
+        "scheduler",
+        "runtime",
+        "clock",
+        "timers",
+        "tasks",
+        "_next_id",
+        "_running",
+    )
 
-    def __init__(self, runtime: object, scheduler: Scheduler) -> None:
+    def __init__(
+        self,
+        runtime: object,
+        scheduler: Scheduler,
+        clock: Clock,
+    ) -> None:
         self.scheduler = scheduler
         self.runtime = runtime
+        self.clock = clock
+        self.timers = TimerHeap()
         self.tasks: dict[int, TaskControlBlock] = {}
         self._next_id = 1
         self._running = False
@@ -156,6 +173,9 @@ class Kernel:
 
         self._running = True
         try:
+            # Fire timers already due at entry so newly woken tasks enter this batch.
+            self.timers.fire_due(self.clock.current_time())
+
             # A batch is the set of tasks runnable at entry; re-enqueued tasks
             # wait for the next batch so tight checkpoint loops cannot starve I/O.
             batch_size = len(self.scheduler)
@@ -168,7 +188,10 @@ class Kernel:
                     break
                 self._step(task)
 
-            return Idle(runnable=bool(len(self.scheduler)), next_deadline=None)
+            return Idle(
+                runnable=bool(len(self.scheduler)),
+                next_deadline=self.timers.next_deadline(),
+            )
         finally:
             self._running = False
 
@@ -230,6 +253,7 @@ class Kernel:
         # kernel context never leaks out (critical in hosted event-loop modes).
         task_token = _current_task.set(task)
         runtime_token = _current_runtime.set(self.runtime)
+        kernel_token = _current_kernel.set(self)
         try:
             if task.throw_exception is not None:
                 # Clear before throw/send so pending inputs are never delivered twice.
@@ -240,8 +264,9 @@ class Kernel:
             task.send_value = None
             return task.coroutine.send(value)
         finally:
-            _current_task.reset(task_token)
+            _current_kernel.reset(kernel_token)
             _current_runtime.reset(runtime_token)
+            _current_task.reset(task_token)
 
     def _finish_task(
         self,

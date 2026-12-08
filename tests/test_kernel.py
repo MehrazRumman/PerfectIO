@@ -2,6 +2,7 @@ from contextvars import ContextVar
 
 import pytest
 from perfectio import Runtime, TaskState, checkpoint, run
+from perfectio._cancellation.clock import MonotonicClock
 from perfectio._core.context import current_task_tcb, current_runtime
 from perfectio._core.kernel import Kernel
 from perfectio._scheduler import FIFOReadyQueue
@@ -79,7 +80,9 @@ def test_kernel_run_is_not_reentrant():
 
 
 def test_finished_and_failed_tasks_removed_from_kernel_tasks():
-    kernel = Kernel(runtime=object(), scheduler=FIFOReadyQueue())
+    kernel = Kernel(
+        runtime=object(), scheduler=FIFOReadyQueue(), clock=MonotonicClock()
+    )
 
     async def succeed():
         return 42
@@ -100,7 +103,9 @@ def test_finished_and_failed_tasks_removed_from_kernel_tasks():
 
 
 def test_task_can_catch_thrown_exception_and_continue():
-    kernel = Kernel(runtime=object(), scheduler=FIFOReadyQueue())
+    kernel = Kernel(
+        runtime=object(), scheduler=FIFOReadyQueue(), clock=MonotonicClock()
+    )
     caught = []
 
     async def recover():
@@ -126,7 +131,9 @@ def test_task_can_catch_thrown_exception_and_continue():
 
 def test_task_started_and_context_persists_across_steps():
     local_var: ContextVar[str] = ContextVar("local_var", default="unset")
-    kernel = Kernel(runtime=object(), scheduler=FIFOReadyQueue())
+    kernel = Kernel(
+        runtime=object(), scheduler=FIFOReadyQueue(), clock=MonotonicClock()
+    )
     seen = []
 
     async def worker():

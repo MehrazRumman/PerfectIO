@@ -6,6 +6,7 @@ import weakref
 import pytest
 
 from perfectio import Cancelled, TaskState, checkpoint
+from perfectio._cancellation.clock import MonotonicClock
 from perfectio._cancellation.exceptions import Abort
 from perfectio._core.kernel import Kernel
 from perfectio._core.outcomes import Outcome
@@ -20,7 +21,9 @@ def _noop_abort(_raise_cancel) -> Abort:
 
 
 def _kernel() -> Kernel:
-    return Kernel(runtime=object(), scheduler=FIFOReadyQueue())
+    return Kernel(
+        runtime=object(), scheduler=FIFOReadyQueue(), clock=MonotonicClock()
+    )
 
 
 def test_wait_and_reschedule_trap_delivers_value_end_to_end():

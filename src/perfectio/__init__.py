@@ -9,6 +9,7 @@ import re
 
 from ._cancellation.exceptions import Cancelled
 from ._core.task_state import TaskInfo, TaskState
+from ._core.timers import sleep
 from ._core.traps import checkpoint
 from ._runtime import Runtime, run
 
@@ -107,5 +108,6 @@ __all__ = (
     "TaskState",
     "checkpoint",
     "run",
+    "sleep",
     "version_info",
 )
