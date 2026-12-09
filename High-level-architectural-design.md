@@ -417,14 +417,13 @@ The kernel interprets the internal operation yielded by a PerfectIO coroutine an
 
 It may:
 
-- Continue execution.
-- Yield to the scheduler.
-- Register a wait.
-- Suspend the task.
-- Arrange a timer.
-- Register an I/O interest.
-- Deliver a result or exception.
-- Complete the task.
+- Yield to the scheduler (`checkpoint`).
+- Register a wait and suspend the task (`wait`).
+- Wake a waiting task with an outcome (`reschedule`).
+- Reject an unsupported yield with a `TypeError`.
+- Complete or fail the task.
+
+Timers and I/O interest are not kernel actions on yield. They are library code built on `wait` and `reschedule` (section 6.3).
 
 PerfectIO must not use `asyncio.Task` as the execution mechanism for its own tasks.
 
