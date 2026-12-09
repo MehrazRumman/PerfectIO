@@ -23,6 +23,17 @@ from perfectio._core.waker import Waker
 from perfectio._scheduler.protocol import Scheduler
 
 
+class _BlockedWaiter:
+    """One pending wait_all_tasks_blocked() call (CEP-003 §23.1)."""
+
+    __slots__ = ("cushion", "seq", "waker")
+
+    def __init__(self, cushion: float, seq: int, waker: Waker) -> None:
+        self.cushion = cushion
+        self.seq = seq
+        self.waker = waker
+
+
 @dataclass(frozen=True, slots=True)
 class Idle:
     """Summary returned by run_until_idle() for the outer runtime or host."""
@@ -50,6 +61,9 @@ class Kernel:
         "clock",
         "timers",
         "tasks",
+        "_blocked_waiters",
+        "_blocked_seq",
+        "_idle_since",
         "_next_id",
         "_running",
     )
@@ -65,6 +79,10 @@ class Kernel:
         self.clock = clock
         self.timers = TimerHeap()
         self.tasks: dict[int, TaskControlBlock] = {}
+        self._blocked_waiters: list[_BlockedWaiter] = []
+        self._blocked_seq = 0
+        # Clock time at which every task became blocked, or None while busy.
+        self._idle_since: float | None = None
         self._next_id = 1
         self._running = False
 
@@ -187,13 +205,49 @@ class Kernel:
                 if task is None:
                     break
                 self._step(task)
+                self._idle_since = None
+
+            next_deadline = self.timers.next_deadline()
+            if self._blocked_waiters and not len(self.scheduler):
+                next_deadline = self._wake_blocked_waiter(next_deadline)
 
             return Idle(
                 runnable=bool(len(self.scheduler)),
-                next_deadline=self.timers.next_deadline(),
+                next_deadline=next_deadline,
             )
         finally:
             self._running = False
+
+    def _add_blocked_waiter(self, cushion: float, waker: Waker) -> _BlockedWaiter:
+        """Register a wait_all_tasks_blocked() waiter woken once all tasks block."""
+        waiter = _BlockedWaiter(cushion, self._blocked_seq, waker)
+        self._blocked_seq += 1
+        self._blocked_waiters.append(waiter)
+        return waiter
+
+    def _remove_blocked_waiter(self, waiter: _BlockedWaiter) -> None:
+        """Forget ``waiter``; a no-op if it was already woken or removed."""
+        try:
+            self._blocked_waiters.remove(waiter)
+        except ValueError:
+            pass
+
+    def _wake_blocked_waiter(self, next_deadline: float | None) -> float | None:
+        """Wake the lowest-cushion waiter once every task has been blocked long enough.
+
+        Called only when the ready queue is empty, which means every live task
+        is WAITING. Returns the deadline the caller should wait for next.
+        """
+        now = self.clock.current_time()
+        if self._idle_since is None:
+            self._idle_since = now
+        waiter = min(self._blocked_waiters, key=lambda w: (w.cushion, w.seq))
+        due = self._idle_since + waiter.cushion
+        if now >= due:
+            self._blocked_waiters.remove(waiter)
+            waiter.waker.wake()
+            return next_deadline
+        return due if next_deadline is None else min(next_deadline, due)
 
     def _step(self, task: TaskControlBlock) -> None:
         """Advance one RUNNABLE task by one trap/return/exception step."""
