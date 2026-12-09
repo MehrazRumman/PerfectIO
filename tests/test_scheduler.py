@@ -6,7 +6,7 @@ from perfectio import TaskState, checkpoint
 from perfectio._cancellation.clock import MonotonicClock
 from perfectio._core.kernel import Kernel
 from perfectio._core.task import TaskControlBlock
-from perfectio._scheduler import FIFOReadyQueue, Scheduler
+from perfectio._scheduler import FIFOReadyQueue, Scheduler, SeededReadyQueue
 
 
 async def _noop():
@@ -37,7 +37,10 @@ def test_fifo_implements_scheduler_protocol():
     assert isinstance(FIFOReadyQueue(), Scheduler)
 
 
-@pytest.mark.parametrize("scheduler_factory", [FIFOReadyQueue, _LIFOScheduler])
+_SCHEDULER_FACTORIES = [FIFOReadyQueue, _LIFOScheduler, lambda: SeededReadyQueue(0)]
+
+
+@pytest.mark.parametrize("scheduler_factory", _SCHEDULER_FACTORIES)
 def test_kernel_enforces_duplicate_guard_across_schedulers(scheduler_factory):
     kernel = Kernel(
         runtime=object(), scheduler=scheduler_factory(), clock=MonotonicClock()
@@ -54,7 +57,7 @@ def test_kernel_enforces_duplicate_guard_across_schedulers(scheduler_factory):
     assert task.queued is False
 
 
-@pytest.mark.parametrize("scheduler_factory", [FIFOReadyQueue, _LIFOScheduler])
+@pytest.mark.parametrize("scheduler_factory", _SCHEDULER_FACTORIES)
 def test_kernel_rejects_non_runnable_and_terminal_enqueue(scheduler_factory):
     kernel = Kernel(
         runtime=object(), scheduler=scheduler_factory(), clock=MonotonicClock()
