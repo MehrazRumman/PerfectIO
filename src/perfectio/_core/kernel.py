@@ -52,6 +52,7 @@ class Kernel:
         "tasks",
         "_next_id",
         "_running",
+        "_begin_batch",
     )
 
     def __init__(
@@ -67,6 +68,8 @@ class Kernel:
         self.tasks: dict[int, TaskControlBlock] = {}
         self._next_id = 1
         self._running = False
+        # Resolve the optional batch hook once so schedulers without it pay nothing.
+        self._begin_batch = getattr(scheduler, "begin_batch", None)
 
     def _spawn(
         self,
@@ -175,6 +178,9 @@ class Kernel:
         try:
             # Fire timers already due at entry so newly woken tasks enter this batch.
             self.timers.fire_due(self.clock.current_time())
+
+            if self._begin_batch is not None:
+                self._begin_batch()
 
             # A batch is the set of tasks runnable at entry; re-enqueued tasks
             # wait for the next batch so tight checkpoint loops cannot starve I/O.

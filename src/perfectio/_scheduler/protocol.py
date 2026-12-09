@@ -14,6 +14,11 @@ class Scheduler(Protocol):
 
     Implementations select tasks and never execute them or mutate task state,
     ``queued`` flags, ownership, cancellation state, or outcomes.
+
+    A scheduler may also define an optional ``begin_batch()`` method. The
+    kernel calls it once at the start of each ``run_until_idle()`` batch,
+    after due timers fire and before the batch size is fixed. It is not part
+    of this Protocol so that minimal schedulers stay valid without it.
     """
 
     def enqueue(self, task: TaskControlBlock) -> None:
