@@ -1,0 +1,148 @@
+import threading
+
+import pytest
+
+from perfectio._cancellation.clock import MonotonicClock
+from perfectio._cancellation.exceptions import Abort
+from perfectio._core.inbox import Inbox
+from perfectio._core.kernel import Kernel
+from perfectio._core.outcomes import Outcome
+from perfectio._core.traps import wait
+from perfectio._scheduler import FIFOReadyQueue
+
+
+def _kernel() -> Kernel:
+    return Kernel(object(), FIFOReadyQueue(), MonotonicClock())
+
+
+def _never_abort(_raise_cancel):
+    return Abort.SUCCEEDED
+
+
+async def _wait_for_value() -> object:
+    return await wait(_never_abort)
+
+
+def test_inbox_is_fifo_and_rejects_non_callables():
+    inbox = Inbox()
+    assert inbox.pop() is None
+
+    calls: list[int] = []
+    inbox.put_callback(lambda: calls.append(1))
+    inbox.put_callback(lambda: calls.append(2))
+    assert len(inbox) == 2
+    inbox.pop()()
+    inbox.pop()()
+    assert calls == [1, 2]
+    assert inbox.pop() is None
+
+    with pytest.raises(TypeError, match="callable"):
+        inbox.put_callback(42)
+
+
+def test_reschedule_threadsafe_is_applied_at_next_drain():
+    kernel = _kernel()
+    task = kernel._spawn(_wait_for_value())
+    kernel.run_until_idle()
+    assert task.state.value == "waiting"
+
+    kernel.reschedule_threadsafe(task, Outcome(value="from-thread"))
+    # Not applied until the owner thread drains the inbox.
+    assert task.state.value == "waiting"
+
+    kernel.run_until_idle()
+    assert task.result == "from-thread"
+
+
+def test_reschedule_threadsafe_from_another_thread_and_wakeup_hook():
+    kernel = _kernel()
+    woken = threading.Event()
+    kernel.wakeup = woken.set
+    task = kernel._spawn(_wait_for_value())
+    kernel.run_until_idle()
+
+    thread = threading.Thread(
+        target=kernel.reschedule_threadsafe, args=(task, Outcome(value=7))
+    )
+    thread.start()
+    thread.join()
+
+    assert woken.is_set()
+    kernel.run_until_idle()
+    assert task.result == 7
+
+
+def test_stale_and_duplicate_threadsafe_reschedules_are_no_ops():
+    kernel = _kernel()
+    task = kernel._spawn(_wait_for_value())
+    kernel.run_until_idle()
+
+    stale_generation = task.generation - 1
+    kernel.reschedule_threadsafe(
+        task, Outcome(value="stale"), generation=stale_generation
+    )
+    kernel.reschedule_threadsafe(task, Outcome(value="first"))
+    kernel.reschedule_threadsafe(task, Outcome(value="second"))
+    kernel.run_until_idle()
+    assert task.result == "first"
+
+
+def test_submit_callback_runs_on_owner_thread_in_order():
+    kernel = _kernel()
+    seen: list[tuple[str, int]] = []
+
+    def record(label: str):
+        return lambda: seen.append((label, threading.get_ident()))
+
+    thread = threading.Thread(target=kernel.submit_callback, args=(record("a"),))
+    thread.start()
+    thread.join()
+    kernel.submit_callback(record("b"))
+
+    kernel.run_until_idle()
+    assert seen == [("a", kernel.owner_thread), ("b", kernel.owner_thread)]
+
+
+def test_callback_submitted_during_drain_runs_in_same_drain():
+    kernel = _kernel()
+    seen: list[str] = []
+
+    def outer() -> None:
+        seen.append("outer")
+        kernel.submit_callback(lambda: seen.append("inner"))
+
+    kernel.submit_callback(outer)
+    kernel.run_until_idle()
+    assert seen == ["outer", "inner"]
+
+
+def test_failing_callback_propagates_and_is_not_rerun():
+    kernel = _kernel()
+    calls: list[str] = []
+
+    def boom() -> None:
+        calls.append("boom")
+        raise ValueError("callback failed")
+
+    kernel.submit_callback(boom)
+    with pytest.raises(ValueError, match="callback failed"):
+        kernel.run_until_idle()
+    kernel.run_until_idle()
+    assert calls == ["boom"]
+
+
+def test_run_until_idle_rejects_non_owner_thread():
+    kernel = _kernel()
+    errors: list[BaseException] = []
+
+    def drive() -> None:
+        try:
+            kernel.run_until_idle()
+        except RuntimeError as exc:
+            errors.append(exc)
+
+    thread = threading.Thread(target=drive)
+    thread.start()
+    thread.join()
+    assert len(errors) == 1
+    assert "does not own" in str(errors[0])

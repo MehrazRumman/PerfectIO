@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextvars import Context, copy_context
 from dataclasses import dataclass
 from inspect import iscoroutine
+import threading
 from typing import Any, Coroutine
 
 from perfectio._cancellation.clock import Clock
 from perfectio._core.context import _current_kernel, _current_runtime, _current_task
+from perfectio._core.inbox import Inbox, _RescheduleItem
 from perfectio._core.outcomes import Outcome
 from perfectio._core.task import TaskControlBlock
 from perfectio._core.task_state import TaskState
@@ -49,6 +52,9 @@ class Kernel:
         "runtime",
         "clock",
         "timers",
+        "inbox",
+        "wakeup",
+        "owner_thread",
         "tasks",
         "_next_id",
         "_running",
@@ -64,6 +70,11 @@ class Kernel:
         self.runtime = runtime
         self.clock = clock
         self.timers = TimerHeap()
+        self.inbox = Inbox()
+        # Thread-safe hook the driver or runtime installs to interrupt an idle wait.
+        self.wakeup: Callable[[], None] | None = None
+        # Single-owner-thread rule (CEP-003 §11.7): the constructing thread owns us.
+        self.owner_thread = threading.get_ident()
         self.tasks: dict[int, TaskControlBlock] = {}
         self._next_id = 1
         self._running = False
@@ -144,6 +155,47 @@ class Kernel:
         self._enqueue(task)
         return True
 
+    def reschedule_threadsafe(
+        self,
+        task: TaskControlBlock,
+        outcome: Outcome | None = None,
+        *,
+        generation: int | None = None,
+    ) -> None:
+        """Ask the owner thread to reschedule ``task``; safe from any thread.
+
+        The request is applied when the kernel next drains its inbox, with
+        the same idempotent, generation-checked rules as ``reschedule()``.
+        """
+        self.inbox.put_reschedule(task, outcome, generation=generation)
+        self._notify()
+
+    def submit_callback(self, fn: Callable[[], Any]) -> None:
+        """Run ``fn()`` on the owner thread at the next inbox drain."""
+        self.inbox.put_callback(fn)
+        self._notify()
+
+    def _notify(self) -> None:
+        wakeup = self.wakeup
+        if wakeup is not None:
+            wakeup()
+
+    def _drain_inbox(self) -> None:
+        """Apply every queued cross-thread item in FIFO order.
+
+        Items added while draining are applied in the same drain. A callback
+        that raises propagates out of run_until_idle(); it has already been
+        removed, so it never runs twice.
+        """
+        inbox = self.inbox
+        while (item := inbox.pop()) is not None:
+            if isinstance(item, _RescheduleItem):
+                if item.on_drain is not None:
+                    item.on_drain()
+                self.reschedule(item.task, item.outcome, generation=item.generation)
+            else:
+                item()
+
     def create_waker(self, task: TaskControlBlock) -> Waker:
         """Create a generation-pinned Waker for a currently WAITING task."""
         if task.state is not TaskState.WAITING or task.wait_registration is None:
@@ -166,6 +218,11 @@ class Kernel:
                 full batch. If capped early, ``Idle.runnable`` stays True so
                 the caller can schedule the next turn.
         """
+        if threading.get_ident() != self.owner_thread:
+            raise RuntimeError(
+                "Kernel.run_until_idle() called from a thread that does not own "
+                "this kernel; use reschedule_threadsafe() or submit_callback()"
+            )
         if self._running:
             raise RuntimeError("Kernel.run_until_idle() is not re-entrant")
         if max_steps is not None and max_steps < 1:
@@ -173,6 +230,9 @@ class Kernel:
 
         self._running = True
         try:
+            # Drain cross-thread work first so it joins this batch (CEP-003 §7.5).
+            self._drain_inbox()
+
             # Fire timers already due at entry so newly woken tasks enter this batch.
             self.timers.fire_due(self.clock.current_time())
 
