@@ -9,6 +9,7 @@ from typing import Any, Coroutine
 
 from perfectio._cancellation.clock import Clock
 from perfectio._core.context import _current_kernel, _current_runtime, _current_task
+from perfectio._core.instruments import Instruments
 from perfectio._core.outcomes import Outcome
 from perfectio._core.task import TaskControlBlock
 from perfectio._core.task_state import TaskState
@@ -47,6 +48,7 @@ class Kernel:
     __slots__ = (
         "scheduler",
         "runtime",
+        "instruments",
         "clock",
         "timers",
         "tasks",
@@ -59,9 +61,11 @@ class Kernel:
         runtime: object,
         scheduler: Scheduler,
         clock: Clock,
+        instruments: Instruments | None = None,
     ) -> None:
         self.scheduler = scheduler
         self.runtime = runtime
+        self.instruments = Instruments() if instruments is None else instruments
         self.clock = clock
         self.timers = TimerHeap()
         self.tasks: dict[int, TaskControlBlock] = {}
@@ -91,6 +95,8 @@ class Kernel:
             parent_id=parent_id,
         )
         self.tasks[task.id] = task
+        if self.instruments:
+            self.instruments.call("task_spawned", task)
         task.transition(TaskState.RUNNABLE)
         self._enqueue(task)
         return task
@@ -107,6 +113,8 @@ class Kernel:
 
         task.queued = True
         self.scheduler.enqueue(task)
+        if self.instruments:
+            self.instruments.call("task_scheduled", task)
 
     def reschedule(
         self,
@@ -202,17 +210,26 @@ class Kernel:
             raise RuntimeError("scheduler returned a task that is not RUNNABLE")
         task.transition(TaskState.RUNNING)
         task.started = True
+        instruments = self.instruments
+        if instruments:
+            instruments.call("before_task_step", task)
 
         # Exit handling runs outside task.context so _current_task/_current_runtime
         # are already reset before recording outcomes or removing the task.
         try:
             yielded = task.context.run(self._resume_coroutine, task)
         except StopIteration as stop:
+            if instruments:
+                instruments.call("after_task_step", task)
             self._finish_task(task, result=stop.value)
         except BaseException as exc:
+            if instruments:
+                instruments.call("after_task_step", task)
             # Record task failure on the TCB rather than crashing the kernel loop.
             self._finish_task(task, exception=exc)
         else:
+            if instruments:
+                instruments.call("after_task_step", task)
             self._dispatch_trap(task, yielded)
 
     def _dispatch_trap(self, task: TaskControlBlock, yielded: Any) -> None:
@@ -246,6 +263,8 @@ class Kernel:
             abort_fn=abort_fn,
         )
         task.transition(TaskState.WAITING)
+        if self.instruments:
+            self.instruments.call("wait_registered", task)
 
     def _resume_coroutine(self, task: TaskControlBlock) -> Any:
         """Enter task.context, deliver pending input/error, and reset kernel context."""
@@ -277,5 +296,7 @@ class Kernel:
     ) -> None:
         """Record a task's terminal outcome and remove it from live tasks."""
         task.finish(result=result, exception=exception)
+        if self.instruments:
+            self.instruments.call("task_exited", task)
         # Keep Kernel.tasks bounded to live tasks only.
         self.tasks.pop(task.id, None)

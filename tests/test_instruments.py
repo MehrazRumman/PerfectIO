@@ -91,3 +91,117 @@ def test_hook_names_match_cep_003():
         "before_io_wait",
         "after_io_wait",
     } == HOOKS
+
+
+class _EventLog:
+    """Records every kernel hook as (hook, task name, task state)."""
+
+    def __init__(self) -> None:
+        self.events: list[tuple[str, str, str]] = []
+
+    def _record(self, hook: str, task) -> None:
+        self.events.append((hook, task.name, task.state.value))
+
+    def task_spawned(self, task) -> None:
+        self._record("task_spawned", task)
+
+    def task_scheduled(self, task) -> None:
+        self._record("task_scheduled", task)
+
+    def before_task_step(self, task) -> None:
+        self._record("before_task_step", task)
+
+    def after_task_step(self, task) -> None:
+        self._record("after_task_step", task)
+
+    def wait_registered(self, task) -> None:
+        self._record("wait_registered", task)
+
+    def task_exited(self, task) -> None:
+        self._record("task_exited", task)
+
+
+def _kernel(*instruments):
+    from perfectio._cancellation.clock import MonotonicClock
+    from perfectio._core.kernel import Kernel
+    from perfectio._scheduler import FIFOReadyQueue
+
+    return Kernel(
+        runtime=object(),
+        scheduler=FIFOReadyQueue(),
+        clock=MonotonicClock(),
+        instruments=Instruments(instruments),
+    )
+
+
+def test_kernel_calls_task_lifecycle_hooks_in_order():
+    from perfectio import checkpoint
+
+    log = _EventLog()
+    kernel = _kernel(log)
+
+    async def body() -> None:
+        await checkpoint()
+
+    kernel._spawn(body(), name="t")
+    while kernel.run_until_idle().runnable:
+        pass
+
+    assert log.events == [
+        ("task_spawned", "t", "created"),
+        ("task_scheduled", "t", "runnable"),
+        ("before_task_step", "t", "running"),
+        ("after_task_step", "t", "running"),
+        ("task_scheduled", "t", "runnable"),
+        ("before_task_step", "t", "running"),
+        ("after_task_step", "t", "running"),
+        ("task_exited", "t", "succeeded"),
+    ]
+
+
+def test_kernel_calls_wait_registered_and_exit_on_failure():
+    from perfectio._cancellation.exceptions import Abort
+    from perfectio._core.traps import wait
+
+    log = _EventLog()
+    kernel = _kernel(log)
+
+    async def waiter() -> None:
+        await wait(lambda _raise_cancel: Abort.SUCCEEDED)
+        raise ValueError("after wake")
+
+    task = kernel._spawn(waiter(), name="w")
+    kernel.run_until_idle()
+    assert log.events[-1] == ("wait_registered", "w", "waiting")
+
+    kernel.reschedule(task)
+    kernel.run_until_idle()
+    assert log.events[-1] == ("task_exited", "w", "failed")
+
+
+def test_faulty_instrument_does_not_break_the_kernel(caplog):
+    class _Exploding:
+        def before_task_step(self, task) -> None:
+            raise RuntimeError("instrument bug")
+
+    exploding = _Exploding()
+    kernel = _kernel(exploding)
+
+    async def body() -> int:
+        return 7
+
+    task = kernel._spawn(body())
+    with caplog.at_level(logging.ERROR, logger="perfectio.instruments"):
+        kernel.run_until_idle()
+
+    assert task.result == 7
+    assert exploding not in kernel.instruments
+
+
+def test_kernel_without_instruments_has_empty_registry():
+    from perfectio._cancellation.clock import MonotonicClock
+    from perfectio._core.kernel import Kernel
+    from perfectio._scheduler import FIFOReadyQueue
+
+    kernel = Kernel(object(), FIFOReadyQueue(), MonotonicClock())
+    assert not kernel.instruments
