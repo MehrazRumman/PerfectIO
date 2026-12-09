@@ -22,7 +22,7 @@ from perfectio._core.traps import (
     is_wait_trap,
 )
 from perfectio._core.waits import AbortFn, WaitRegistration
-from perfectio._core.waker import Waker
+from perfectio._core.waker import ThreadsafeWaker, Waker
 from perfectio._scheduler.protocol import Scheduler
 
 
@@ -55,6 +55,7 @@ class Kernel:
         "inbox",
         "wakeup",
         "owner_thread",
+        "_external_waiters",
         "tasks",
         "_next_id",
         "_running",
@@ -75,6 +76,8 @@ class Kernel:
         self.wakeup: Callable[[], None] | None = None
         # Single-owner-thread rule (CEP-003 §11.7): the constructing thread owns us.
         self.owner_thread = threading.get_ident()
+        # Outstanding ThreadsafeWakers; an idle runtime waits for these.
+        self._external_waiters = 0
         self.tasks: dict[int, TaskControlBlock] = {}
         self._next_id = 1
         self._running = False
@@ -167,7 +170,19 @@ class Kernel:
         The request is applied when the kernel next drains its inbox, with
         the same idempotent, generation-checked rules as ``reschedule()``.
         """
-        self.inbox.put_reschedule(task, outcome, generation=generation)
+        self._post_reschedule(task, outcome, generation, None)
+
+    def _post_reschedule(
+        self,
+        task: TaskControlBlock,
+        outcome: Outcome | None,
+        generation: int | None,
+        on_drain: Callable[[], None] | None,
+    ) -> None:
+        """Queue a reschedule in the inbox and wake an idle owner thread."""
+        self.inbox.put_reschedule(
+            task, outcome, generation=generation, on_drain=on_drain
+        )
         self._notify()
 
     def submit_callback(self, fn: Callable[[], Any]) -> None:
@@ -195,6 +210,32 @@ class Kernel:
                 self.reschedule(item.task, item.outcome, generation=item.generation)
             else:
                 item()
+
+    @property
+    def has_external_waiters(self) -> bool:
+        """Whether a ThreadsafeWaker is still expected to post a wakeup."""
+        return self._external_waiters > 0
+
+    def create_threadsafe_waker(self, task: TaskControlBlock) -> ThreadsafeWaker:
+        """Create a one-shot waker for ``task`` that other threads may call.
+
+        Call it on the owner thread just before the task waits; the waker is
+        pinned to that upcoming wait's generation.
+        """
+        if threading.get_ident() != self.owner_thread:
+            raise RuntimeError(
+                "create_threadsafe_waker() must be called on the kernel's owner thread"
+            )
+        self._external_waiters += 1
+        if task.state is TaskState.WAITING:
+            generation = task.generation
+        else:
+            # The task is about to wait(): _suspend_task() increments generation.
+            generation = task.generation + 1
+        return ThreadsafeWaker(self, task, generation, self._external_waiter_done)
+
+    def _external_waiter_done(self) -> None:
+        self._external_waiters -= 1
 
     def create_waker(self, task: TaskControlBlock) -> Waker:
         """Create a generation-pinned Waker for a currently WAITING task."""

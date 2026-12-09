@@ -146,3 +146,68 @@ def test_run_until_idle_rejects_non_owner_thread():
     thread.join()
     assert len(errors) == 1
     assert "does not own" in str(errors[0])
+
+
+def test_threadsafe_waker_is_one_shot_and_tracks_external_waiters():
+    from perfectio._core.context import _current_kernel, _current_task
+
+    kernel = _kernel()
+    holder: dict[str, object] = {}
+
+    async def waits_for_thread() -> object:
+        k = _current_kernel.get()
+        holder["waker"] = k.create_threadsafe_waker(_current_task.get())
+        return await wait(_never_abort)
+
+    task = kernel._spawn(waits_for_thread())
+    kernel.run_until_idle()
+    assert kernel.has_external_waiters
+
+    waker = holder["waker"]
+    results: list[bool] = []
+    threads = [
+        threading.Thread(
+            target=lambda value=i: results.append(waker.wake(Outcome(value=value)))
+        )
+        for i in range(4)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert sorted(results) == [False, False, False, True]
+
+    kernel.run_until_idle()
+    assert not kernel.has_external_waiters
+    assert task.state.value == "succeeded"
+    assert task.result in {0, 1, 2, 3}
+
+
+def test_threadsafe_waker_created_while_waiting_uses_current_generation():
+    kernel = _kernel()
+    task = kernel._spawn(_wait_for_value())
+    kernel.run_until_idle()
+
+    waker = kernel.create_threadsafe_waker(task)
+    assert waker(Outcome(value="late")) is True
+    kernel.run_until_idle()
+    assert task.result == "late"
+
+
+def test_create_threadsafe_waker_requires_owner_thread():
+    kernel = _kernel()
+    task = kernel._spawn(_wait_for_value())
+    kernel.run_until_idle()
+    errors: list[BaseException] = []
+
+    def create() -> None:
+        try:
+            kernel.create_threadsafe_waker(task)
+        except RuntimeError as exc:
+            errors.append(exc)
+
+    thread = threading.Thread(target=create)
+    thread.start()
+    thread.join()
+    assert len(errors) == 1
+    assert not kernel.has_external_waiters
