@@ -2,7 +2,6 @@
 
 import gc
 import math
-import time
 import weakref
 
 import pytest
@@ -222,17 +221,22 @@ def test_sleep_validation_and_outside_task_error():
 
 
 def test_runtime_caps_large_finite_sleep_delay(monkeypatch):
-    """Huge finite sleeps cap per-wait time.sleep() instead of overflowing time_t."""
+    """Huge finite sleeps cap each idle wait instead of overflowing time_t."""
     runtime = Runtime()
-    recorded: list[float] = []
+    recorded: list[float | None] = []
 
-    def fake_sleep(seconds: float) -> None:
-        recorded.append(seconds)
-        # Wake the sleeping root task once we observe the capped sleep call.
-        for task in list(runtime.kernel.tasks.values()):
-            runtime.kernel.reschedule(task)
+    class _FakeWakeup:
+        def wait(self, timeout: float | None = None) -> bool:
+            recorded.append(timeout)
+            # Wake the sleeping root task once we observe the capped wait.
+            for task in list(runtime.kernel.tasks.values()):
+                runtime.kernel.reschedule(task)
+            return False
 
-    monkeypatch.setattr(time, "sleep", fake_sleep)
+        def clear(self) -> None:
+            pass
+
+    monkeypatch.setattr(runtime, "_wakeup", _FakeWakeup())
     runtime.run(sleep(1e10))
     assert recorded == [86400.0]
 

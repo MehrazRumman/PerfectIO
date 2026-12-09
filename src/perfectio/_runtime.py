@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from inspect import iscoroutine
-import time
+import threading
 from typing import Any, Coroutine
 
 from perfectio._cancellation.clock import Clock, MonotonicClock
@@ -17,7 +17,7 @@ _MAX_IDLE_SLEEP_SECONDS = 86400.0
 class Runtime:
     """Owns a Kernel, Scheduler, and native idle-wait loop."""
 
-    __slots__ = ("kernel",)
+    __slots__ = ("_wakeup", "kernel")
 
     def __init__(self, *, clock: Clock | None = None) -> None:
         self.kernel = Kernel(
@@ -25,19 +25,32 @@ class Runtime:
             FIFOReadyQueue(),
             MonotonicClock() if clock is None else clock,
         )
+        # Set by other threads via the kernel inbox to interrupt an idle wait.
+        self._wakeup = threading.Event()
+        self.kernel.wakeup = self._wakeup.set
 
     def _wait_until(self, next_deadline: float | None) -> None:
-        """Sleep until ``next_deadline`` or fail when no deadline can wake the root."""
+        """Wait for the next deadline or an inbox wakeup, or fail on deadlock."""
+        kernel = self.kernel
+        if len(kernel.inbox):
+            return
         if next_deadline is None:
-            raise RuntimeError("runtime became idle while root task was unfinished")
-        delay = next_deadline - self.kernel.clock.current_time()
+            if not kernel.has_external_waiters:
+                raise RuntimeError("runtime became idle while root task was unfinished")
+            # Only another thread can make progress now: block until it posts.
+            self._wakeup.wait()
+            self._wakeup.clear()
+            return
+        delay = next_deadline - kernel.clock.current_time()
         if delay <= 0:
             return
-        if not isinstance(self.kernel.clock, MonotonicClock):
+        if not isinstance(kernel.clock, MonotonicClock):
             raise RuntimeError(
                 "runtime cannot sleep on a custom clock without auto-jump"
             )
-        time.sleep(min(delay, _MAX_IDLE_SLEEP_SECONDS))
+        # Clearing after the wait is safe: anything posted is drained next turn.
+        self._wakeup.wait(min(delay, _MAX_IDLE_SLEEP_SECONDS))
+        self._wakeup.clear()
 
     def run(self, main: Coroutine[Any, Any, Any], *, name: str | None = None) -> Any:
         if not iscoroutine(main):

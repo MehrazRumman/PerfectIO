@@ -211,3 +211,39 @@ def test_create_threadsafe_waker_requires_owner_thread():
     thread.join()
     assert len(errors) == 1
     assert not kernel.has_external_waiters
+
+
+def test_runtime_waits_for_a_wakeup_from_another_thread():
+    from perfectio import run
+    from perfectio._core.context import _current_kernel, _current_task
+
+    async def main() -> object:
+        kernel = _current_kernel.get()
+        waker = kernel.create_threadsafe_waker(_current_task.get())
+        timer = threading.Timer(0.02, waker.wake, args=(Outcome(value="done"),))
+        timer.start()
+        try:
+            return await wait(_never_abort)
+        finally:
+            timer.join()
+
+    assert run(main()) == "done"
+
+
+def test_runtime_still_reports_deadlock_without_external_waiters():
+    from perfectio import run
+
+    async def main() -> None:
+        await wait(_never_abort)
+
+    with pytest.raises(RuntimeError, match="became idle"):
+        run(main())
+
+
+def test_runtime_does_not_report_deadlock_while_inbox_has_work():
+    from perfectio import Runtime
+
+    runtime = Runtime()
+    runtime.kernel.submit_callback(lambda: None)
+    # A pending inbox item means the next turn can make progress.
+    runtime._wait_until(None)
