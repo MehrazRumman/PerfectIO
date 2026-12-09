@@ -9,6 +9,7 @@ from typing import Any, Coroutine
 from perfectio._cancellation.clock import Clock, MonotonicClock
 from perfectio._core.kernel import Kernel
 from perfectio._scheduler.fifo import FIFOReadyQueue
+from perfectio._scheduler.seeded import SeededReadyQueue
 
 # Cap per-wait OS sleep (1 day) so huge finite deadlines do not overflow C time_t.
 _MAX_IDLE_SLEEP_SECONDS = 86400.0
@@ -19,10 +20,21 @@ class Runtime:
 
     __slots__ = ("kernel",)
 
-    def __init__(self, *, clock: Clock | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        clock: Clock | None = None,
+        schedule_seed: int | None = None,
+    ) -> None:
+        # schedule_seed enables seeded batch perturbation (CEP-003 §23.1).
+        scheduler = (
+            FIFOReadyQueue()
+            if schedule_seed is None
+            else SeededReadyQueue(schedule_seed)
+        )
         self.kernel = Kernel(
             self,
-            FIFOReadyQueue(),
+            scheduler,
             MonotonicClock() if clock is None else clock,
         )
 
@@ -57,6 +69,11 @@ def run(
     *,
     name: str | None = None,
     clock: Clock | None = None,
+    schedule_seed: int | None = None,
 ) -> Any:
-    """Run one root coroutine using PerfectIO's own kernel and scheduler."""
-    return Runtime(clock=clock).run(main, name=name)
+    """Run one root coroutine using PerfectIO's own kernel and scheduler.
+
+    Pass ``schedule_seed`` to shuffle each scheduling batch with a seeded RNG,
+    so tests can check that they do not depend on FIFO order.
+    """
+    return Runtime(clock=clock, schedule_seed=schedule_seed).run(main, name=name)

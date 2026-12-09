@@ -91,3 +91,39 @@ def test_kernel_batches_are_reproducible_under_a_seed():
     for step in range(3):
         batch = first[step * 6 : (step + 1) * 6]
         assert {item[1] for item in batch} == {str(step)}
+
+
+def test_runtime_uses_fifo_by_default_and_seeded_queue_with_schedule_seed():
+    from perfectio import Runtime
+    from perfectio._scheduler import FIFOReadyQueue
+
+    assert isinstance(Runtime().kernel.scheduler, FIFOReadyQueue)
+    seeded = Runtime(schedule_seed=5).kernel.scheduler
+    assert isinstance(seeded, SeededReadyQueue)
+    assert seeded.seed == 5
+
+
+def test_run_with_schedule_seed_is_reproducible():
+    from perfectio import run
+    from perfectio._core.context import _current_kernel
+
+    def interleaving(seed: int) -> list[str]:
+        order: list[str] = []
+
+        async def worker(label: str) -> None:
+            for _ in range(2):
+                order.append(label)
+                await checkpoint()
+
+        async def main() -> list[str]:
+            kernel = _current_kernel.get()
+            for label in "abcde":
+                kernel._spawn(worker(label))
+            for _ in range(4):
+                await checkpoint()
+            return order
+
+        return run(main(), schedule_seed=seed)
+
+    assert interleaving(3) == interleaving(3)
+    assert sorted(interleaving(3)) == sorted("abcde" * 2)
