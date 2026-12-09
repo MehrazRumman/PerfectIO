@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from inspect import iscoroutine
 import time
 from typing import Any, Coroutine
 
 from perfectio._cancellation.clock import Clock, MonotonicClock
+from perfectio._core.instruments import Instruments
 from perfectio._core.kernel import Kernel
 from perfectio._scheduler.fifo import FIFOReadyQueue
 
@@ -19,11 +21,17 @@ class Runtime:
 
     __slots__ = ("kernel",)
 
-    def __init__(self, *, clock: Clock | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        clock: Clock | None = None,
+        instruments: Iterable[object] = (),
+    ) -> None:
         self.kernel = Kernel(
             self,
             FIFOReadyQueue(),
             MonotonicClock() if clock is None else clock,
+            Instruments(instruments),
         )
 
     def _wait_until(self, next_deadline: float | None) -> None:
@@ -42,11 +50,18 @@ class Runtime:
     def run(self, main: Coroutine[Any, Any, Any], *, name: str | None = None) -> Any:
         if not iscoroutine(main):
             raise TypeError("Runtime.run() expects a native coroutine object")
-        root = self.kernel._spawn(main, name=name or "perfectio.root")
-        while not root.state.terminal or len(self.kernel.scheduler):
-            idle = self.kernel.run_until_idle()
-            if not idle.runnable and not root.state.terminal:
-                self._wait_until(idle.next_deadline)
+        instruments = self.kernel.instruments
+        if instruments:
+            instruments.call("before_run")
+        try:
+            root = self.kernel._spawn(main, name=name or "perfectio.root")
+            while not root.state.terminal or len(self.kernel.scheduler):
+                idle = self.kernel.run_until_idle()
+                if not idle.runnable and not root.state.terminal:
+                    self._wait_until(idle.next_deadline)
+        finally:
+            if instruments:
+                instruments.call("after_run")
         if root.exception is not None:
             raise root.exception
         return root.result
@@ -57,6 +72,11 @@ def run(
     *,
     name: str | None = None,
     clock: Clock | None = None,
+    instruments: Iterable[object] = (),
 ) -> Any:
-    """Run one root coroutine using PerfectIO's own kernel and scheduler."""
-    return Runtime(clock=clock).run(main, name=name)
+    """Run one root coroutine using PerfectIO's own kernel and scheduler.
+
+    ``instruments`` are objects defining any of the CEP-003 §23.2 hooks,
+    such as ``task_spawned(task)`` or ``before_run()``.
+    """
+    return Runtime(clock=clock, instruments=instruments).run(main, name=name)

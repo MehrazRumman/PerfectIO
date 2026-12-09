@@ -205,3 +205,36 @@ def test_kernel_without_instruments_has_empty_registry():
 
     kernel = Kernel(object(), FIFOReadyQueue(), MonotonicClock())
     assert not kernel.instruments
+
+
+def test_run_calls_before_and_after_run_even_on_failure():
+    from perfectio import Runtime, run
+
+    class _RunHooks:
+        def __init__(self) -> None:
+            self.events: list[str] = []
+
+        def before_run(self) -> None:
+            self.events.append("before_run")
+
+        def task_spawned(self, task) -> None:
+            self.events.append(f"spawned:{task.name}")
+
+        def after_run(self) -> None:
+            self.events.append("after_run")
+
+    async def ok() -> str:
+        return "done"
+
+    hooks = _RunHooks()
+    assert run(ok(), instruments=[hooks]) == "done"
+    assert hooks.events == ["before_run", "spawned:perfectio.root", "after_run"]
+
+    async def fails() -> None:
+        raise ValueError("root failed")
+
+    hooks = _RunHooks()
+    with pytest.raises(ValueError, match="root failed"):
+        Runtime(instruments=[hooks]).run(fails())
+    assert hooks.events[0] == "before_run"
+    assert hooks.events[-1] == "after_run"
