@@ -2,16 +2,9 @@
 name: Performance profiling
 
 on:
-  schedule:
-    # Every Sunday at 02:00 UTC
-  workflow_dispatch:
-  # Catch a broken profiling setup on the PR that breaks it, not on the next
-  # weekly run.
+  # Profile every pull request, so performance changes and a broken profiling
+  # setup show up on the PR that causes them.
   pull_request:
-    paths:
-      - "benchmarks/**"
-      - "tox.toml"
-      - ".github/workflows/profiling.yml"
 
 permissions:
   contents: read
