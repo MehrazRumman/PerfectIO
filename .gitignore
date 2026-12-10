@@ -39,6 +39,9 @@ pip-delete-this-directory.txt
 # Unit test / coverage reports
 htmlcov/
 .tox/
+# Scalene profiling output (tox -e scalene)
+scalene-profile.json
+scalene-profile.html
 .nox/
 .coverage
 .coverage.*
